@@ -35,6 +35,7 @@ def create_tar(
     postprocess=None,
     dereference=False,
     work_dir=None,
+    include_root=False,
 ):
     '''
     Creates stable archive by default (bitexact for same content):
@@ -51,6 +52,7 @@ def create_tar(
     :param postprocess: function that accepts tree parameters: src, dst, st_mode
         which will be called when src is successfully added to the archive
     :param dereference: dereference symbolic links
+    :param include_root: include directory inputs themselves to retain empty roots and their metadata
     '''
     if isinstance(paths, six.string_types):
         # (path, arcname)
@@ -58,7 +60,15 @@ def create_tar(
     with tmp.temp_dir(dir=work_dir) as temp_dir:
         temp_tar_path = os.path.join(temp_dir, os.path.basename(tar_file_path))
         archive.tar(
-            paths, temp_tar_path, compression_filter, compression_level, fixed_mtime, onerror, postprocess, dereference
+            paths,
+            temp_tar_path,
+            compression_filter,
+            compression_level,
+            fixed_mtime,
+            onerror,
+            postprocess,
+            dereference,
+            include_root=include_root,
         )
         shutil.move(temp_tar_path, tar_file_path)
 
