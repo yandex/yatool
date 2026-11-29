@@ -176,7 +176,9 @@ def tar(
     onerror=None,
     postprocess=None,
     dereference=False,
+    include_root=False,
 ):
+    """Create a tar archive, optionally retaining directory inputs and their metadata."""
     if isinstance(paths, six.string_types):
         paths = [paths]
 
@@ -227,6 +229,11 @@ def tar(
                 should_walk = dereference or not os.path.islink(path)
 
                 if is_dir and should_walk:
+                    if include_root:
+                        root_name = os.path.normpath(arcname)
+                        if root_name not in written_arcnames:
+                            written_arcnames.add(root_name)
+                            _writepath(tarfile, path, root_name, onerror, postprocess, dereference)
                     for root, dirs, files in os.walk(path, followlinks=dereference):
                         if fixed_mtime is None:
                             entries = dirs + files
