@@ -1458,6 +1458,10 @@ def do_package(params):
 
         # make package files path absolute
         params.packages = [get_package_file(arcadia_root, p) for p in params.packages]
+        params.resource_descriptions = {
+            get_package_file(arcadia_root, path): description
+            for path, description in params.resource_descriptions.items()
+        }
 
         if params.dump_build_targets:
             targets = []
@@ -1661,7 +1665,8 @@ def upload_package(
     package_resource_id = uploader.do(
         [built_package_file],
         resource_type=opts.resource_type,
-        resource_description=package_json,
+        # The default is the Arcadia path: package_json is a local absolute path, meaningless outside this host.
+        resource_description=opts.resource_descriptions.get(package_json) or package_path,
         resource_owner=opts.resource_owner,
         resource_attrs=package_attrs,
         ttl=opts.ttl,

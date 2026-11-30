@@ -55,6 +55,7 @@ class PackageOperationalOptions(devtools.ya.core.yarg.Options):
         self.publish_to = {}
         self.raw_package_path = None
         self.release_version = None
+        self.resource_descriptions = {}
         self.run_long_tests = False
         self.sandbox_download_protocols = []
         self.sandbox_task_id = 0
@@ -356,6 +357,14 @@ class PackageOperationalOptions(devtools.ya.core.yarg.Options):
                 hook=devtools.ya.core.yarg.SetConstValueHook('upload', True),
                 group=devtools.ya.core.yarg.PACKAGE_OPT_GROUP,
                 subgroup=COMMON_SUBGROUP,
+            ),
+            # One invocation uploads several packages, so the description is keyed by package like --publish-to.
+            # It is not a package.json param: callers put per-launch data (version, launch number) into it.
+            devtools.ya.core.yarg.ArgConsumer(
+                ['--upload-resource-description'],
+                help='Created resource description, set it in the <package path>=<description> form (default: package path)',
+                hook=devtools.ya.core.yarg.DictPutHook('resource_descriptions'),
+                group=devtools.ya.build.build_opts.SANDBOX_UPLOAD_OPT_GROUP,
             ),
             devtools.ya.core.yarg.ArgConsumer(
                 names=['--hardlink-package-outputs'],
