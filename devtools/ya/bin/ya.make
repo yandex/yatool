@@ -12,6 +12,24 @@ ENDIF()
 
 PY_MAIN(entry.main)
 
+IF (OS_WINDOWS)
+    # Vault CLI bundles these POSIX-only modules; its portable imports stay checked.
+    NO_CHECK_IMPORTS(
+        passport.backend.utils.file
+        passport.backend.utils.flock
+        passport.backend.utils.logs
+        ylog.__init__
+        ylog.context
+        ylog.format
+        ylog.handlers
+        ylog.local_data.__init__
+        ylog.local_data.base
+        ylog.local_data.contextvar
+        ylog.local_data.thread
+        ylog.utils
+    )
+ENDIF()
+
 IF (AUTOCHECK)
     SET(AUTOCHECK_TOOL_LIST
         ag  # devtools/ya/handlers/grep/tests/acceptance, devtools/ya/handlers/tool/tests/acceptance
