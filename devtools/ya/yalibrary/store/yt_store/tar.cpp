@@ -59,7 +59,7 @@ namespace NYa::NTar {
             archive_entry_set_gid(entry, 0);
 
             Check(archive_write_header(a, entry), a, MSG_WRITE);
-            if (!archive_entry_hardlink(entry) && !archive_entry_symlink(entry)) {
+            if (archive_entry_filetype(entry) != AE_IFDIR && !archive_entry_hardlink(entry) && !archive_entry_symlink(entry)) {
                 auto fileInput = TBlob::FromFile(path);
                 if (fileInput.size()) {
                     auto data = fileInput.data();

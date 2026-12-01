@@ -1,6 +1,10 @@
 #pragma once
 
+#include "node_filter.h"
+
 #include <yt/cpp/mapreduce/interface/client.h>
+
+#include <library/cpp/threading/cancellation/cancellation_token.h>
 
 #include <util/folder/path.h>
 
@@ -52,6 +56,7 @@ namespace NYa {
         ECritLevel CritLevel{ECritLevel::NONE};
         TString GSID{};
         bool CleanupPutArchive{};
+        NThreading::TCancellationToken Cancellation = NThreading::TCancellationToken::Default();
     };
 
     struct TYtStoreError : public yexception {
@@ -108,6 +113,37 @@ namespace NYa {
             TString Codec{};
             TString Cuid{};
             size_t ForcedSize{};
+        };
+
+        enum class EPutStatus {
+            Published,
+            AlreadyPresent,
+            TransactionConflict,
+            Skipped,
+            Failed,
+            Cancelled,
+        };
+
+        enum class EPutStage {
+            Preparation,
+            Archive,
+            DataWrite,
+            MetadataWrite,
+        };
+
+        enum class EPutFailure {
+            None,
+            FilesystemOrArchive,
+            TemporaryBackend,
+            BackendRejected,
+            Unknown,
+        };
+
+        // Closed categories intentionally retain no backend text or credentials.
+        struct TPutResult {
+            EPutStatus Status;
+            EPutStage Stage = EPutStage::Preparation;
+            EPutFailure Failure = EPutFailure::None;
         };
 
         struct TDataGcOptions {
@@ -184,6 +220,7 @@ namespace NYa {
         bool Has(const TString& uid);
         bool TryRestore(const TString& uid, const TString& intoDir);
         bool Put(const TPutOptions& options);
+        TPutResult PutWithOutcome(const TPutOptions& options);
         TMetrics GetMetrics() const;
         void Strip();
         void DataGc(const TDataGcOptions& options);

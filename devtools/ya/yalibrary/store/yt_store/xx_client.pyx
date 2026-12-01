@@ -30,7 +30,7 @@ from devtools.ya.core import sec
 from devtools.ya.core import stage_tracer
 
 
-YT_CACHE_EXCLUDED_P = frozenset(['UN', 'PK', 'GO', 'ld', 'SB', 'CP', 'DL', 'TS_JST', 'TSHRM', 'TSPW'])
+YT_CACHE_EXCLUDED_P = frozenset(GetYtCacheExcludedKinds())
 
 
 logger = logging.getLogger(__name__)
@@ -147,6 +147,17 @@ cdef extern from *:
 cdef extern from "devtools/ya/yalibrary/store/yt_store/xx_client.hpp" namespace "NYa":
     cdef void AtExit()
     cdef void InitializeLogger()
+
+    enum ENodeFileFilter:
+        NODE_EXCLUDE "NYa::ENodeFileFilter::Exclude"
+        NODE_INCLUDE "NYa::ENodeFileFilter::Include"
+
+    cdef cppclass TYtNodeFilterOptions:
+        ENodeFileFilter Go
+        ENodeFileFilter TarArchives
+
+    bool FitsYtCacheNode(const TVector[TString]& outputs, const TString& kind, const TYtNodeFilterOptions& options) except +
+    TVector[TString] GetYtCacheExcludedKinds()
 
     cdef cppclass TNameReTtl:
         TNameReTtl(TString nameRe, TDuration ttl)
@@ -431,18 +442,15 @@ cdef class YtStoreImpl:
             outputs = node.outputs
             kv = node.kv or {}
 
-        if not len(outputs):
-            return False
-
         p = kv.get('p')
-        if p in self._yt_cache_excluded_p:
-            return False
-        for o in outputs:
-            if o.startswith('$(BUILD_ROOT)/library/cpp/build_info'):
-                return False
-        if not self._allow_tar and all(o.endswith('.tar') for o in outputs):
-            return False
-        return True
+        cdef TString kind = p if isinstance(p, str) else ""
+        cdef TVector[TString] native_outputs = outputs
+        # Store adapters configure these Python attributes independently of the
+        # native backend. Keep that policy state and share the eligibility logic.
+        cdef TYtNodeFilterOptions filter_options
+        filter_options.TarArchives = NODE_INCLUDE if self._allow_tar else NODE_EXCLUDE
+        filter_options.Go = NODE_INCLUDE if 'GO' not in self._yt_cache_excluded_p else NODE_EXCLUDE
+        return FitsYtCacheNode(native_outputs, kind, filter_options)
 
     def prepare(self,
         self_uids: list[str],

@@ -129,6 +129,18 @@ namespace {
 #define Y_ENSURE_FATAL(condition, message) Y_ENSURE_EX(condition, TWithBackTrace<NYa::TYtStoreFatalError>() << message)
 
 namespace NYa {
+    bool FitsYtCacheNode(const TVector<TString>& outputs, const TString& kind, const TYtNodeFilterOptions& options) {
+        return IsYtCacheNodeEligible(outputs, kind, options);
+    }
+
+    TVector<TString> GetYtCacheExcludedKinds() {
+        TVector<TString> kinds;
+        for (const auto kind : YtCacheExcludedKinds) {
+            kinds.emplace_back(kind);
+        }
+        return kinds;
+    }
+
     // Note: overrides week functions declared in devtools/ya/cpp/entry/entry.cpp
     void InitYt() {
         TString oldLogLevel = NYT::TConfig::Get()->LogLevel;
@@ -567,8 +579,13 @@ namespace NYa {
 
         class TYtErrorRetrier {
         public:
-            TYtErrorRetrier(NThreading::TCancellationToken cancellationToken, std::size_t maxRetries, TDuration maxTime) {
-                auto retryClassFunction = [token = cancellationToken] (const yexception& e) {
+            TYtErrorRetrier(NThreading::TCancellationToken cancellationToken, std::size_t maxRetries, TDuration maxTime,
+                            NThreading::TCancellationToken requestCancellation = NThreading::TCancellationToken::Default())
+                : Cancellation_{std::move(cancellationToken)}
+                , RequestCancellation_{std::move(requestCancellation)}
+            {
+                auto retryClassFunction = [token = Cancellation_, requestToken = RequestCancellation_](const yexception& e) {
+                    requestToken.ThrowIfTokenCancelled();
                     token.ThrowIfCancellationRequested();
                     if (IsYtError(e) && IsTemporaryYtStoreError(e)) {
                         return ERetryErrorClass::ShortRetry;
@@ -588,55 +605,46 @@ namespace NYa {
 
             template <class TFunc>
             auto Do(TFunc func) -> decltype(func()) {
-                return WithRetry(std::function(func));
+                using TResult = decltype(func());
+                return WithRetry(std::function<TResult()>{[this, func = std::move(func)]() mutable -> TResult {
+                    RequestCancellation_.ThrowIfTokenCancelled();
+                    return func();
+                }});
+            }
+
+            void ThrowIfCancelled() const {
+                RequestCancellation_.ThrowIfTokenCancelled();
+                Cancellation_.ThrowIfCancellationRequested();
             }
 
         private:
+            void WaitForRetry(TDuration delay) const {
+                Cancellation_.Wait(delay);
+                ThrowIfCancelled();
+            }
+
             static constexpr TDuration RETRY_MIN_DELAY = TDuration::Seconds(0.1);
             static constexpr double RETRY_SCALE_FACTOR = 1.3;
             static constexpr TDuration RETRY_MAX_DELAY = TDuration::Seconds(10);
 
             template <class TResult>
             auto WithRetry(std::function<TResult()> func) -> decltype(func()) {
-                return *DoWithRetry(func, RetryPolicy_);
+                return *DoWithRetry(func, RetryPolicy_, true, {}, [this](TDuration delay) { WaitForRetry(delay); });
             }
 
             void WithRetry(std::function<void()> func) {
-                DoWithRetry<yexception>(func, RetryPolicy_);
+                DoWithRetry<yexception>(func, RetryPolicy_, true, {}, [this](TDuration delay) { WaitForRetry(delay); });
             }
 
             using TRetryPolicy = IRetryPolicy<const yexception&>;
+            NThreading::TCancellationToken Cancellation_;
+            NThreading::TCancellationToken RequestCancellation_;
             TRetryPolicy::TPtr RetryPolicy_;
 
         };
         using TYtErrorRetrierPtr = std::shared_ptr<TYtErrorRetrier>;
 
-        class TTransactionConflictSleeper {
-        public:
-            TTransactionConflictSleeper(NThreading::TCancellationToken&& token)
-                : Token_{std::move(token)}
-            {
-            }
 
-            void Sleep() {
-                TDuration sleep = Current_ * (1 + 2 * VARIANCE * RandomNumber<double>() - VARIANCE);
-                Current_ = Min(MULTIPLIER * Current_, MAX_DURATION);
-                Token_.Wait(sleep);
-                Token_.ThrowIfCancellationRequested();
-            }
-
-        private:
-                static constexpr TDuration INIT_DURATION = TDuration::MilliSeconds(100);
-                static constexpr TDuration MAX_DURATION = TDuration::MilliSeconds(15000);
-                static constexpr double VARIANCE = 0.5;
-                static constexpr double MULTIPLIER = 1.5;
-                NThreading::TCancellationToken Token_;
-                TDuration Current_ = INIT_DURATION;
-
-                static_assert(VARIANCE < 1);
-                static_assert(MULTIPLIER > 1);
-                static_assert(MAX_DURATION > INIT_DURATION);
-        };
     }
 
     bool IsTemporaryYtStoreError(const std::exception& error) noexcept {
@@ -688,7 +696,7 @@ namespace NYa {
                             ") is less than retry time limit (" << HumanReadable(RetryTimeLimit_) << ")";
                 }
             }
-            RetrierPtr_ = std::make_shared<TYtErrorRetrier>(CancellationSource_.Token(), maxRetries, maxTime);
+            RetrierPtr_ = std::make_shared<TYtErrorRetrier>(CancellationSource_.Token(), maxRetries, maxTime, options.Cancellation);
 
             TDuration initTimeout{};
             if (options.InitTimeout) {
@@ -804,10 +812,10 @@ namespace NYa {
             });
         }
 
-        bool Put(const TPutOptions& options) {
+        TPutResult PutWithOutcome(const TPutOptions& options) {
             if (options.Files.empty()) {
                 DEBUG_LOG << "Put (" << options.Uid << ") is failed: empty file list";
-                return false;
+                return {.Status = EPutStatus::Skipped};
             }
 
             TString name = options.Files[0].RelativeTo(options.RootDir);
@@ -816,20 +824,22 @@ namespace NYa {
 
             if (ReadOnly() || Disabled()) {
                 DEBUG_LOG << logPrefix << "to YT rejected because of readonly or disabled storage";
-                return false;
+                return {.Status = EPutStatus::Skipped};
             }
 
+            auto stage = EPutStage::Preparation;
             try {
                 TConfigureResultPtr config = InitializeControl_.GetValue();
                 TPrepareResultPtr prepareResultPtr = PrepareControl_.GetValue();
                 if (DoHas(prepareResultPtr, options.Uid)) {
                     // Should never happen
                     DEBUG_LOG << logPrefix << "to YT completed(no-op)";
-                    return true;
+                    return {.Status = EPutStatus::AlreadyPresent};
                 }
                 // Yndexer support
                 if (options.Codec == NO_DATA_CODEC) {
-                    WriteMeta(
+                    stage = EPutStage::MetadataWrite;
+                    const auto committed = WriteMeta(
                         config,
                         options.SelfUid,
                         options.Uid,
@@ -840,7 +850,7 @@ namespace NYa {
                         "" /* hash */,
                         0 /* chunksCount */
                     );
-                    return true;
+                    return {.Status = committed ? EPutStatus::Published : EPutStatus::TransactionConflict, .Stage = stage};
                 }
 
                 if (config->Version >= 3 && options.Cuid) {
@@ -852,7 +862,8 @@ namespace NYa {
                     }
                     // Doing additional check in case the content uid is clashed in a some way
                     if (meta && meta->ChildAsString("name") == name && meta->ChildAsString("self_uid") == options.SelfUid) {
-                        WriteMeta(
+                        stage = EPutStage::MetadataWrite;
+                        const auto committed = WriteMeta(
                             config,
                             options.SelfUid,
                             options.Uid,
@@ -863,10 +874,11 @@ namespace NYa {
                             meta->ChildAsString("hash"),
                             meta->ChildAsUint64("chunks_count")
                         );
-                        return true;
+                        return {.Status = committed ? EPutStatus::Published : EPutStatus::TransactionConflict, .Stage = stage};
                     }
                 }
 
+                stage = EPutStage::Archive;
                 ui64 rawFilesSize = 0;
                 for (const auto& f : options.Files) {
                     rawFilesSize += TFileStat{f, true}.Size;
@@ -875,7 +887,7 @@ namespace NYa {
                     try {
                         if (ProbeMeta(config, prepareResultPtr, options.SelfUid, options.Uid)) {
                             DEBUG_LOG << logPrefix << "to YT completed(no-op): uid already exists";
-                            return true;
+                            return {.Status = EPutStatus::AlreadyPresent};
                         }
                     } catch (...) {
                         DEBUG_LOG << "meta probing failed with error: " << CurrentExceptionMessage();
@@ -901,6 +913,7 @@ namespace NYa {
 
                 ui64 chunksCount = 0;
                 TYtTimestamp createTime = ToYtTimestamp(TInstant::Now());
+                stage = EPutStage::DataWrite;
                 for (auto data = archiveData.AsStringBuf(); !data.empty(); ) {
                     NYT::TNode::TListType dataRows{};
                     while (!data.empty() && dataRows.size() < YT_CELLS_PER_INSERT_LIMIT) {
@@ -915,19 +928,38 @@ namespace NYa {
                         data = data.substr(chunk.size());
                         ++chunksCount;
                     }
-                    SafeInsertRows(config, DATA_TABLE, std::move(dataRows), {"hash", "chunk_i"});
+                    if (!SafeInsertRows(config, DATA_TABLE, std::move(dataRows), {"hash", "chunk_i"})) {
+                        return {.Status = EPutStatus::TransactionConflict, .Stage = stage};
+                    }
                 }
 
-                WriteMeta(config, options.SelfUid, options.Uid, options.Cuid, name, options.Codec, encodedDataSize, hash, chunksCount);
+                stage = EPutStage::MetadataWrite;
+                if (!WriteMeta(config, options.SelfUid, options.Uid, options.Cuid, name, options.Codec, encodedDataSize, hash, chunksCount)) {
+                    return {.Status = EPutStatus::TransactionConflict, .Stage = stage};
+                }
                 Metrics_.IncDataSize("put", encodedDataSize);
                 if (options.Codec) {
                     Metrics_.UpdateCompressionRatio(encodedDataSize, rawFilesSize);
                 }
                 DEBUG_LOG << logPrefix << "size=" << encodedDataSize << " to YT completed";
-                return true;
+                return {.Status = EPutStatus::Published};
             } catch (const TYtStoreFatalError&) {
                 throw;
             } catch (...) {
+                const auto cancelled = CancellationSource_.Token().IsCancellationRequested();
+                auto failure = EPutFailure::Unknown;
+                try {
+                    throw;
+                } catch (const std::exception& error) {
+                    if (IsTemporaryYtStoreError(error)) {
+                        failure = EPutFailure::TemporaryBackend;
+                    } else if (dynamic_cast<const NYT::TErrorResponse*>(&error)) {
+                        failure = EPutFailure::BackendRejected;
+                    } else if (stage == EPutStage::Archive) {
+                        failure = EPutFailure::FilesystemOrArchive;
+                    }
+                } catch (...) {
+                }
                 if (CritLevel_ == ECritLevel::PUT) {
                     Disable(true);
                 }
@@ -937,8 +969,10 @@ namespace NYa {
                     ReportWriteDisabled("put_error");
                     DEBUG_LOG << "Switched to read only mode";
                 }
+                return {.Status = cancelled ? EPutStatus::Cancelled : EPutStatus::Failed,
+                        .Stage = stage,
+                        .Failure = cancelled ? EPutFailure::None : failure};
             }
-            return false;
         }
 
         TMetrics GetMetrics() const {
@@ -2524,42 +2558,43 @@ namespace NYa {
                 batch.insert(batch.end(), std::make_move_iterator(batch_start), std::make_move_iterator(batch_end));
                 batch_start = batch_end;
 
-                TTransactionConflictSleeper sleeper{CancellationSource_.Token()};
-                while (!batch.empty()) {
-                    bool transactionConflict = RetrierPtr_->Do([&] {
+                try {
+                    RetrierPtr_->Do([&] {
+                        RetrierPtr_->ThrowIfCancelled();
                         try {
                             config->MainCluster.Client->InsertRows(metadataTablePath, batch, insertOpts);
-                            return false;
+                            updatedRowCount += batch.size();
                         } catch (const NYT::TErrorResponse& e) {
-                            if (e.GetError().ContainsErrorCode(NYT::NClusterErrorCodes::NTabletClient::TransactionLockConflict)) {
-                                return true;
+                            if (!e.GetError().ContainsErrorCode(NYT::NClusterErrorCodes::NTabletClient::TransactionLockConflict)) {
+                                throw;
                             }
-                            throw;
+                            ++conflictCount;
+                            auto keys = batch;
+                            for (auto& row : keys) {
+                                row.AsMap().erase("access_time");
+                            }
+                            RetrierPtr_->ThrowIfCancelled();
+                            const auto actualRows = config->MainCluster.Client->LookupRows(metadataTablePath, keys, lookupOpts);
+                            batch.clear();
+                            const auto currentTimestamp = ToYtTimestamp(TInstant::Now());
+                            for (const auto& row : actualRows) {
+                                if (row.ChildAs<TYtTimestamp>("access_time") < thresholdTimestamp) {
+                                    auto update = row;
+                                    update("access_time", currentTimestamp);
+                                    batch.push_back(std::move(update));
+                                }
+                            }
+                            if (!batch.empty()) {
+                                throw;
+                            }
                         }
                     });
-
-                    if (!transactionConflict) {
-                        updatedRowCount += batch.size();
-                        break;
+                } catch (const NYT::TErrorResponse& e) {
+                    if (!e.GetError().ContainsErrorCode(NYT::NClusterErrorCodes::NTabletClient::TransactionLockConflict)) {
+                        throw;
                     }
-
-                    ++conflictCount;
-                    sleeper.Sleep();
-
-                    for (auto& row : batch) {
-                        row.AsMap().erase("access_time");
-                    }
-                    NYT::TNode::TListType actualRows = RetrierPtr_->Do([&] {
-                        return config->MainCluster.Client->LookupRows(metadataTablePath, batch, lookupOpts);
-                    });
-
-                    batch.clear();
-                    TYtTimestamp curTimestamp = ToYtTimestamp(TInstant::Now());
-                    for (auto& row : actualRows) {
-                        if (row.ChildAs<TYtTimestamp>("access_time") < thresholdTimestamp) {
-                            batch.push_back(std::move(row("access_time", curTimestamp)));
-                        }
-                    }
+                    // Refresh is best effort; a contended timestamp must not
+                    // keep the read preparation waiting beyond its retry budget.
                 }
             }
 
@@ -2717,7 +2752,7 @@ namespace NYa {
             NTar::Tar(*dest, rootDir, files);
         }
 
-        void WriteMeta(
+        bool WriteMeta(
             TConfigureResultPtr config,
             const TString& selfUid,
             const TString& uid,
@@ -2747,11 +2782,11 @@ namespace NYa {
                     ("create_time", nowYtTs);
             }
 
-            SafeInsertRows(config, METADATA_TABLE, NYT::TNode::TListType{metaRow}, config->MetadataKeyColumns);
+            return SafeInsertRows(config, METADATA_TABLE, NYT::TNode::TListType{metaRow}, config->MetadataKeyColumns);
         }
 
-        // replace or on transaction conflict do nothing
-        void SafeInsertRows(
+        // Return true only when every row was inserted or confirmed present.
+        bool SafeInsertRows(
             TConfigureResultPtr config,
             const NYT::TYPath& tableName,
             NYT::TNode::TListType&& rows,
@@ -2761,47 +2796,51 @@ namespace NYa {
 
             const auto insertOpts = MakeTransactionOpts<NYT::TInsertRowsOptions>(config);
             const auto lookupOpts = NYT::TLookupRowsOptions().Columns(keyColumns).KeepMissingRows(true);
-            TTransactionConflictSleeper sleeper{CancellationSource_.Token()};
-            while (!rows.empty()) {
-                bool transactionConflict = RetrierPtr_->Do([&] {
+            try {
+                // One retry state covers conflict resolution and all missing-row retries.
+                return RetrierPtr_->Do([&] {
+                    RetrierPtr_->ThrowIfCancelled();
                     try {
                         config->MainCluster.Client->InsertRows(tablePath, rows, insertOpts);
-                        return false;
+                        return true;
                     } catch (const NYT::TErrorResponse& e) {
-                        if (e.GetError().ContainsErrorCode(NYT::NClusterErrorCodes::NTabletClient::TransactionLockConflict)) {
+                        if (!e.GetError().ContainsErrorCode(NYT::NClusterErrorCodes::NTabletClient::TransactionLockConflict)) {
+                            throw;
+                        }
+                        if (rows.size() == 1) {
+                            return false;
+                        }
+
+                        NYT::TNode::TListType keys{};
+                        for (const auto& row : rows) {
+                            NYT::TNode keyRow{};
+                            for (const auto& column : keyColumns) {
+                                keyRow(column, row[column]);
+                            }
+                            keys.push_back(std::move(keyRow));
+                        }
+                        RetrierPtr_->ThrowIfCancelled();
+                        const auto existingRows = config->MainCluster.Client->LookupRows(tablePath, keys, lookupOpts);
+                        Y_ASSERT(existingRows.size() == rows.size());
+
+                        NYT::TNode::TListType oldRows{std::move(rows)};
+                        rows.clear();
+                        for (size_t i = 0; i < oldRows.size(); ++i) {
+                            if (existingRows[i].IsNull()) {
+                                rows.push_back(std::move(oldRows[i]));
+                            }
+                        }
+                        if (rows.empty()) {
                             return true;
                         }
                         throw;
                     }
                 });
-
-                if (!transactionConflict || rows.size() == 1) {
-                    return;
+            } catch (const NYT::TErrorResponse& e) {
+                if (e.GetError().ContainsErrorCode(NYT::NClusterErrorCodes::NTabletClient::TransactionLockConflict)) {
+                    return false;
                 }
-
-                sleeper.Sleep();
-
-                NYT::TNode::TListType keys{};
-                for (auto& row : rows) {
-                    NYT::TNode keyRow{};
-                    for (const auto& column: keyColumns) {
-                        keyRow(column, row[column]);
-                    }
-                    keys.push_back(std::move(keyRow));
-                }
-                NYT::TNode::TListType existingRows = RetrierPtr_->Do([&] {
-                    return config->MainCluster.Client->LookupRows(tablePath,keys, lookupOpts);
-                });
-
-                Y_ASSERT(existingRows.size() == rows.size());
-
-                NYT::TNode::TListType&& oldRows{std::move(rows)};
-                rows.clear();
-                for (size_t i = 0; i < oldRows.size(); ++i) {
-                    if (existingRows[i].IsNull()) {
-                        rows.push_back(std::move(oldRows[i]));
-                    }
-                }
+                throw;
             }
         }
 
@@ -2867,7 +2906,15 @@ namespace NYa {
     }
 
     bool TYtStore::Put(const TPutOptions& options) {
-        return Impl_->Put(options);
+        const auto result = PutWithOutcome(options);
+        // Legacy Put treats a transaction conflict as a successful no-op. Typed
+        // publication callers must distinguish it from a confirmed commit.
+        return result.Status == EPutStatus::Published || result.Status == EPutStatus::AlreadyPresent ||
+               result.Status == EPutStatus::TransactionConflict;
+    }
+
+    TYtStore::TPutResult TYtStore::PutWithOutcome(const TPutOptions& options) {
+        return Impl_->PutWithOutcome(options);
     }
 
     TYtStore::TMetrics TYtStore::GetMetrics() const {

@@ -10,6 +10,22 @@ def is_grpc_address(address: str | None) -> bool:
     return address is not None and address.startswith(('grpc:', 'sync:'))
 
 
+def validate_yt_publication_selection(address, options):
+    if not getattr(options, 'yt_store', False) or getattr(options, 'yt_readonly', True):
+        return
+    if not address.startswith('sync:'):
+        raise yarg.ArgsValidatingException('YT publication requires an isolated sync Larry address')
+    if getattr(options, 'yt_store_crit', None) is not None:
+        raise yarg.ArgsValidatingException('Critical YT failure policies are not supported with Larry publication')
+    if (
+        getattr(options, 'yt_replace_result_yt_upload_only', False)
+        or getattr(options, 'yt_store_codec', None) == 'no_data'
+    ):
+        raise yarg.ArgsValidatingException('Metadata-only Yndexer uploads are not supported with Larry')
+    if getattr(options, 'clear_build', False):
+        raise yarg.ArgsValidatingException('Forced execution cannot be combined with YT publication')
+
+
 class LarryOptions(yarg.Options):
     def __init__(self):
         super().__init__()
@@ -81,6 +97,8 @@ class LarryOptions(yarg.Options):
         # Keep Larry compatibility here, using yarg's merged, processed options.
         if getattr(params, 'use_distbuild', False):
             raise yarg.ArgsValidatingException('--larry-runner cannot be combined with --dist')
+
+        validate_yt_publication_selection(self.larry_addr, params)
 
         if self.larry_addr == SYNC_ADDRESS and sys.platform not in ('linux', 'darwin', 'win32'):
             raise yarg.ArgsValidatingException('A Larry sync address without a path requires Linux, macOS or Windows')
