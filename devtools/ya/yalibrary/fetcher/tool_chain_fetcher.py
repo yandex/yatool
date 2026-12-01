@@ -87,6 +87,7 @@ def get_tool_chain_fetcher(
     force_refetch=False,
     download_fn=fetch_resource_if_need,
     extra_query: ExtraQuery | None = None,
+    registry_bottle_name=None,
 ):
     if for_platform is None:
         for_platform = platform_matcher.my_platform()
@@ -116,6 +117,7 @@ def get_tool_chain_fetcher(
             download_fn,
             bottle_name,
             extra_query,
+            registry_bottle_name or bottle_name,
         )
     else:
         raise Exception("Unsupported formula: {}".format(formula))
@@ -337,15 +339,17 @@ class _ToolChainLatestMatchedResourceFetcher(_ToolChainFetcherImplBase):
         download_fn,
         bottle_name,
         extra_query: ExtraQuery | None = None,
+        registry_bottle_name=None,
     ):
         super(_ToolChainLatestMatchedResourceFetcher, self).__init__(
             root, toolchain_name, platform_replacements, for_platform, binname, force_refetch, download_fn
         )
         self.__params = params
         self.__bottle_name = bottle_name
+        self.__registry_bottle_name = registry_bottle_name or bottle_name
         self.__update_interval = params.get('update_interval', self._DEFAULT_UPDATE_INTERVAL)
         self.__force_update = bool(os.environ.get('YA_TOOL_FORCE_UPDATE'))
-        self.__tool_registry_enabled = tool_registry.is_enabled(bottle_name)
+        self.__tool_registry_enabled = tool_registry.is_enabled(self.__registry_bottle_name)
         self.__tool_registry_identity = tool_registry.get_identity() if self.__tool_registry_enabled else None
         if self.__tool_registry_enabled and not config.has_mapping() and extra_query:
             version = extra_query.attributes.get('version')
@@ -550,7 +554,7 @@ class _ToolChainLatestMatchedResourceFetcher(_ToolChainFetcherImplBase):
             query,
             self.__tool_registry_platforms,
         )
-        resource = tool_registry.find_resource(self.__bottle_name, query, self.__tool_registry_platforms)
+        resource = tool_registry.find_resource(self.__registry_bottle_name, query, self.__tool_registry_platforms)
         if resource is None:
             raise ResourceNotFound(
                 '{}: no resource is found. Tool registry query: {}, platforms: {}'.format(
