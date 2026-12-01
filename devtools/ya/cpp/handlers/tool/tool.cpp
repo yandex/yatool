@@ -43,7 +43,9 @@ namespace NYa::NTool {
 
     void ToolFastPath(const TToolOptions& options, const TVector<TStringBuf>& args) {
         if (GetEnv("YA_TOOL_REGISTRY_NAME")) {
-            throw yexception() << "Tool registry resolution is not supported by the C++ fast path";
+            throw yexception()
+                << "Tool registry mode requires the Python tool handler; "
+                   "allow the Python fallback or unset YA_TOOL_REGISTRY_NAME";
         }
 
         TVector<TString> expandedArgs;

@@ -9,7 +9,10 @@ namespace NYa::NTool {
     struct TLatestMatchedInfo {
         Y_EDL_MEMBERS(
             ((long long) UpdateTime),
-            ((long long) ResourceId)
+            ((long long) ResourceId),
+            ((TMaybe<TString>) ResourceUrl),
+            ((TMaybe<TString>) ResourceIntegrity),
+            ((TMaybe<TString>) ToolRegistryIdentity)
         )
     };
 }
@@ -35,7 +38,13 @@ namespace NYa::NTool {
         try {
             NYa::NEdl::LoadJsonFromFile(infoPath.GetPath(), info);
         } catch (const yexception& e) {
-            yexception() << "Can not read '" << infoPath << "': " << e.what();
+            throw yexception() << "Can not read '" << infoPath << "': " << e.what();
+        }
+
+        if (info.ResourceUrl || info.ResourceIntegrity || info.ToolRegistryIdentity) {
+            throw yexception()
+                << "Cached tool resource was resolved through the tool registry; "
+                   "allow the Python fallback to refresh it from the current source";
         }
 
         TFsPath disableAutoUpdatePath = toolRoot / DISABLE_AUTO_UPDATE_FILE_NAME;

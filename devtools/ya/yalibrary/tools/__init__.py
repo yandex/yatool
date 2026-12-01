@@ -154,6 +154,10 @@ def get_bottle_formula(bottle_name: str) -> dict[str, object]:
     return yalibrary.fetcher.tool_chain_fetcher.get_formula_value(formula)
 
 
+def get_bottle_platforms(bottle_name: str) -> list[str]:
+    return _tool_config_reader.get_bottle_platforms(bottle_name)
+
+
 # Extended tool class
 class _XTool:
     def __init__(
@@ -719,23 +723,56 @@ class _ToolConfigReader:
         return list(tool_cfgs.values())
 
     def get_bottle_formula(self, bottle_name: str) -> object:
-        name_parts = tuple(bottle_name.split(self._BOTTLE_NAME_SEP))
-        try:
-            tool_cfg = self.tool(name_parts)
-        except ToolNotFoundException:
-            tool_cfg = None
+        bottle, _ = self._resolve_bottle(bottle_name)
+        return bottle["formula"]
 
-        if tool_cfg is not None and bottle_name in tool_cfg.bottles:
-            return tool_cfg.bottles[bottle_name]["formula"]
+    def get_bottle_platforms(self, bottle_name: str) -> list[str]:
+        _, tool_configs = self._resolve_bottle(bottle_name)
+        return sorted({platform for config in tool_configs for platform in config.host_platforms or ()})
+
+    def _resolve_bottle(self, bottle_name: str) -> tuple[dict[str, typing.Any], tuple[_ToolConfig, ...]]:
+        simple_tools: list[_ToolConfig] = []
+        for name_parts in self._bottle_name_partitions(bottle_name):
+            try:
+                tool_cfg = self.tool(name_parts)
+            except ToolNotFoundException:
+                continue
+            if tool_cfg.type == ToolType.SIMPLE and bottle_name in tool_cfg.bottles:
+                simple_tools.append(tool_cfg)
+
+        if len(simple_tools) > 1:
+            names = ", ".join(sorted(repr(config.name) for config in simple_tools))
+            raise ToolResolveException("Bottle {!r} is ambiguous between tools: {}".format(bottle_name, names))
+        if simple_tools:
+            tool_cfg = simple_tools[0]
+            return tool_cfg.bottles[bottle_name], (tool_cfg,)
 
         self._load_toolchains()
         assert self._tool_toolchains is not None
-        for tool_data in self._tool_toolchains.values():
+        legacy_matches: list[tuple[dict[str, typing.Any], _ToolConfig]] = []
+        for name_parts, tool_data in self._tool_toolchains.items():
             bottles = tool_data.get("bottles", {})
             if bottle_name in bottles:
-                return bottles[bottle_name]["formula"]
+                legacy_matches.append((bottles[bottle_name], self.tool(name_parts)))
+
+        if legacy_matches:
+            return legacy_matches[0][0], tuple(config for _, config in legacy_matches)
 
         raise ToolNotFoundException(f"Bottle '{bottle_name}' is not found")
+
+    def _bottle_name_partitions(self, bottle_name: str) -> typing.Iterator[tuple[str, ...]]:
+        parts = bottle_name.split(self._BOTTLE_NAME_SEP)
+
+        def generate(start: int) -> typing.Iterator[tuple[str, ...]]:
+            if start == len(parts):
+                yield ()
+                return
+            for end in range(start + 1, len(parts) + 1):
+                head = self._BOTTLE_NAME_SEP.join(parts[start:end])
+                for tail in generate(end):
+                    yield (head,) + tail
+
+        return generate(0)
 
     def _make_cfg_path(self, *parts: str | typing.Iterable[str], ext: str = "") -> str:
         final_parts: list[str] = []

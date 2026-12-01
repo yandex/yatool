@@ -323,6 +323,7 @@ class _ToolChainLatestMatchedResourceFetcher(_ToolChainFetcherImplBase):
         self.__update_interval = params.get('update_interval', self._DEFAULT_UPDATE_INTERVAL)
         self.__force_update = bool(os.environ.get('YA_TOOL_FORCE_UPDATE'))
         self.__tool_registry_enabled = tool_registry.is_enabled(bottle_name)
+        self.__tool_registry_identity = tool_registry.get_identity() if self.__tool_registry_enabled else None
         if self.__tool_registry_enabled and not config.has_mapping() and extra_query:
             raise UnsupportedToolRegistryQueryError(
                 '{}: --release, --attribute and --no-attribute are not supported by tool registry'.format(
@@ -421,6 +422,7 @@ class _ToolChainLatestMatchedResourceFetcher(_ToolChainFetcherImplBase):
                 if resource.url is not None:
                     info['resource_url'] = resource.url
                     info['resource_integrity'] = resource.integrity
+                    info['tool_registry_identity'] = self.__tool_registry_identity
                 self._write_info(info)
         return resource
 
@@ -441,17 +443,26 @@ class _ToolChainLatestMatchedResourceFetcher(_ToolChainFetcherImplBase):
         if os.path.exists(info_path):
             info = self._read_info()
             update_time = info['update_time']
+            cached_from_registry = bool(info.get('resource_url'))
+            registry_identity_changed = (
+                cached_from_registry
+                and self.__tool_registry_enabled
+                and info.get('tool_registry_identity') != self.__tool_registry_identity
+            )
             if (
                 self.__force_update
                 and self._toolchain_name not in _ToolChainLatestMatchedResourceFetcher._updated_toolchains
             ):
                 logger.debug('{}: force update'.format(self._toolchain_name))
                 _ToolChainLatestMatchedResourceFetcher._updated_toolchains.add(self._toolchain_name)
-            elif bool(info.get('resource_url')) != self.__tool_registry_enabled:
+            elif cached_from_registry != self.__tool_registry_enabled or registry_identity_changed:
                 if self.__is_auto_update_disabled:
                     raise ResourceNotFound(
-                        '{}: cached resource source does not match the current tool registry configuration'.format(
-                            self._toolchain_name
+                        "{}: cached resource source does not match the current tool registry configuration. "
+                        "Remove '{}' and retry to allow ya to refresh the tool from the current source, or restore "
+                        "the previous tool registry configuration.".format(
+                            self._toolchain_name,
+                            os.path.join(self._root, self._DISABLE_AUTO_UPDATE_FILE_NAME),
                         )
                     )
                 logger.debug('{}: cached resource source has changed'.format(self._toolchain_name))
@@ -557,26 +568,27 @@ class _ToolChainLatestMatchedResourceFetcher(_ToolChainFetcherImplBase):
 
     def _fetch(self):
         resource = self._get_matched_resource()
+        if resource.is_tool_registry_resource and not self.__is_auto_update_disabled:
+            return self._fetch_tool_registry_resource(resource)
+        return self._download_and_install(resource)
+
+    def _fetch_tool_registry_resource(self, resource):
         seen_resources = {resource}
         while True:
             try:
-                return self._fetch_resource(resource)
+                return self._download_and_install(resource)
             except (http_client.BadMD5Exception, UniversalFetcherIntegrityError):
-                if not resource.is_tool_registry_resource or self.__is_auto_update_disabled:
-                    raise
                 self._invalidate_info(resource)
                 if len(seen_resources) >= self._MAX_TOOL_REGISTRY_RESOURCE_VERSIONS:
                     raise
 
-                # A registry URL may be overwritten after lookup; only an integrity error proves this race,
-                # so retry only if resolving it again yields a resource version not seen before.
                 resource = self._get_matched_resource(force_update=True)
                 if resource in seen_resources:
                     self._invalidate_info(resource)
                     raise
                 seen_resources.add(resource)
 
-    def _fetch_resource(self, resource):
+    def _download_and_install(self, resource):
         resource_uri = resource.download_uri()
         fetcher, progress_callback = _get_fetcher(self._toolchain_name)
         res = self._download_fn(

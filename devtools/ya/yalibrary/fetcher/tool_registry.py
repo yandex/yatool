@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+import hashlib
+import json
 import logging
 import os
 import threading
@@ -26,6 +28,10 @@ def is_enabled(bottle_name=None) -> bool:
     return _get_tool_registry().is_enabled(bottle_name)
 
 
+def get_identity() -> str | None:
+    return _get_tool_registry().get_identity()
+
+
 def find_resource(bottle_name, query, platforms) -> Resource | None:
     return _get_tool_registry().find_resource(bottle_name, query, platforms)
 
@@ -44,6 +50,7 @@ class _ToolRegistry:
     _RESOURCE_ID_HEADER = "x-amz-meta-resource-id"
 
     def __init__(self):
+        self._identity = None
         if not (registry_name := os.environ.get(_REGISTRY_ENV_NAME)):
             self._enabled = False
             return
@@ -52,10 +59,15 @@ class _ToolRegistry:
         self._config = devtools.ya.core.config.get_tool_config(registry_cfg_path)
         logger.debug("Registry config is read successfully: %s", registry_cfg_path)
 
-        self._enabled = True
         self._base_url = self._config[self._CFG_BASE_URL]
         self._resource_path_template = self._config[self._CFG_RESOURCE_PATH_TEMPLATE]
         self._bottle_path_template = self._config[self._CFG_BOTTLE_PATH_TEMPLATE]
+        serialized_config = json.dumps(self._config, sort_keys=True, separators=(',', ':')).encode()
+        self._identity = f"{registry_name}:sha256:{hashlib.sha256(serialized_config).hexdigest()}"
+        self._enabled = True
+
+    def get_identity(self) -> str | None:
+        return self._identity
 
     def is_enabled(self, bottle_name=None) -> bool:
         if not self._enabled:
@@ -75,7 +87,9 @@ class _ToolRegistry:
                 bottle=bottle_name, release=query.get("releases", "stable"), platform=platform, **attributes
             )
             if (result := self._get_resource_info(path)) is not None:
-                return result
+                if result.resource_id is None:
+                    return result
+                return self.get_resource(result.resource_id)
         return None
 
     def get_resource(self, resource_id) -> Resource | None:
@@ -85,7 +99,17 @@ class _ToolRegistry:
 
     def _get_resource_info(self, path: str, expected_resource_id=None) -> Resource | None:
         url = "/".join([self._base_url.rstrip("/"), path.lstrip("/")])
-        response = requests.head(url, timeout=_REQUEST_TIMEOUT)
+        try:
+            response = requests.head(url, timeout=_REQUEST_TIMEOUT)
+        except requests.ConnectionError as error:
+            raise requests.ConnectionError(
+                "Cannot connect to tool registry object '{}': {}".format(url, error)
+            ) from error
+        if response.status_code in (requests.codes.unauthorized, requests.codes.forbidden):
+            raise requests.HTTPError(
+                "Access to tool registry object '{}' is denied (HTTP {})".format(url, response.status_code),
+                response=response,
+            )
         if response.status_code == requests.codes.not_found:
             logger.debug("Resource is not found at '%s'", url)
             return None
