@@ -3,6 +3,7 @@ import heapq
 import logging
 import threading
 import time
+from collections.abc import Callable
 
 import queue as Queue
 from exts import asyncthread
@@ -76,8 +77,9 @@ class ResInfo(object):
 
 
 class PrioritizedTask(object):
-    def __init__(self, prio, schedule_strategy, action):
+    def __init__(self, prio, schedule_strategy, action, *, preferred: bool):
         self.prio = prio
+        self.preferred = preferred
         self.total_priority = (-prio,) + tuple(fn(action) for fn in schedule_strategy)
         self.action = action
 
@@ -85,18 +87,80 @@ class PrioritizedTask(object):
         return self.total_priority < other.total_priority
 
 
+class _ResourceQueue:
+    def __init__(self) -> None:
+        self._tasks: list[PrioritizedTask] = []
+        self._preferred: list[PrioritizedTask] = []
+        self._size = 0
+        self._preferred_size = 0
+
+    def __len__(self) -> int:
+        return self._size
+
+    def push(self, task: PrioritizedTask) -> None:
+        heapq.heappush(self._tasks, task)
+        if task.preferred:
+            heapq.heappush(self._preferred, task)
+            self._preferred_size += 1
+        self._size += 1
+
+    @staticmethod
+    def _head(heap: list[PrioritizedTask]) -> PrioritizedTask | None:
+        while heap and heap[0].action is None:
+            heapq.heappop(heap)
+        return heap[0] if heap else None
+
+    def head(self) -> PrioritizedTask | None:
+        return self._head(self._tasks)
+
+    def preferred_head(self) -> PrioritizedTask | None:
+        return self._head(self._preferred)
+
+    def pop(self, *, preferred: bool = False) -> Callable[[], object]:
+        heap = self._preferred if preferred else self._tasks
+        task = heapq.heappop(heap)
+        self._size -= 1
+        action, task.action = task.action, None
+        self._compact(self._tasks, self._size)
+        if task.preferred:
+            self._preferred_size -= 1
+            self._compact(self._preferred, self._preferred_size)
+        return action
+
+    @staticmethod
+    def _compact(heap: list[PrioritizedTask], live_count: int) -> None:
+        if not live_count:
+            heap.clear()
+        elif len(heap) > 2 * live_count + 32:
+            # Bound the number of removed tasks that a later lookup may need to skip.
+            heap[:] = [task for task in heap if task.action is not None]
+            heapq.heapify(heap)
+
+
 class WorkerThreads(object):
-    def __init__(self, state, worker_pools, zero, calc_cap, evlog, schedule_strategy):
+    def __init__(
+        self,
+        state,
+        worker_pools,
+        zero,
+        calc_cap,
+        evlog,
+        schedule_strategy,
+        *,
+        prefer_action: Callable[[object], bool] | None = None,
+    ):
         self._all_threads = []
         self._state = state
         self._out_q = Queue.Queue()
         self._active = 0
+        self._queued_preferred = 0
 
-        self._active_set = collections.defaultdict(list)
+        self._active_set = collections.defaultdict(_ResourceQueue)
         self._active_res_usage = [zero]
         self._condition = threading.Condition(threading.Lock())
         self._evlog_writer = evlog.get_writer('worker_threads') if evlog else lambda *a, **kw: None
         self._schedule_strategy = schedule_strategy
+        self._prefer_action = prefer_action
 
         def exec_target(worker_pool_type):
             def take_or_wait():
@@ -104,28 +168,47 @@ class WorkerThreads(object):
                     with self._condition:
                         cap = calc_cap()
                         best_actions = {}
-                        for k, pt_list in self._active_set.items():
-                            if pt_list and k + self._active_res_usage[0] <= cap:
-                                action_type = pt_list[0].action.worker_pool_type
-                                prio = pt_list[0].prio
-                                if action_type not in best_actions or best_actions[action_type][0] < prio:
-                                    best_actions[action_type] = (prio, k)
+                        has_preferred = self._queued_preferred > 0
+                        fitting_queues = [] if has_preferred else None
+                        resource_priorities = {} if has_preferred else None
+                        for k, queue in self._active_set.items():
+                            if queue and k + self._active_res_usage[0] <= cap:
+                                candidate = queue.head()
+                                action_type = candidate.action.worker_pool_type
+                                best = best_actions.get(action_type)
+                                if best is None or best[0].prio < candidate.prio:
+                                    best_actions[action_type] = (candidate, k, queue)
+                                if has_preferred:
+                                    fitting_queues.append((k, queue, candidate.prio))
+                                    if k != zero:
+                                        resource_priorities[action_type] = max(
+                                            resource_priorities.get(action_type, candidate.prio), candidate.prio
+                                        )
 
-                        if worker_pool_type in best_actions:
-                            # prefer its type
-                            max_prio, best_key = best_actions.pop(worker_pool_type)
-                        elif best_actions:
-                            # but take other types too to avoid thread locks
-                            _, (max_prio, best_key) = best_actions.popitem()
-                        else:
-                            max_prio = best_key = None
+                        if best_actions:
+                            # Prefer the worker's own pool and let an idle worker help another pool.
+                            candidate, best_key, queue = best_actions.get(worker_pool_type) or next(
+                                reversed(best_actions.values())
+                            )
+                            prefer = False
+                            if has_preferred and not candidate.preferred:
+                                chosen = self._select_preferred(
+                                    worker_pool=worker_pool_type,
+                                    priority=candidate.prio,
+                                    fitting_queues=fitting_queues,
+                                    resource_priorities=resource_priorities,
+                                )
+                                if chosen is not None:
+                                    best_key, queue = chosen
+                                    prefer = True
 
-                        if best_key is not None:
                             self._active_res_usage[0] += best_key
                             logger.debug('Active res usage %s', self._active_res_usage)
-                            action = heapq.heappop(self._active_set[best_key]).action
+                            action = queue.pop(preferred=prefer)
+                            if prefer or candidate.preferred:
+                                self._queued_preferred -= 1
                             self._condition.notify()
-                            logger.debug('Found job %s %s with prio %s', best_key, action, max_prio)
+                            logger.debug('Found job %s %s with prio %s', best_key, action, candidate.prio)
                             return best_key, action
 
                         logger.debug(
@@ -154,6 +237,30 @@ class WorkerThreads(object):
                 exec_thr.start()
                 self._all_threads.append(exec_thr)
                 thread_num += 1
+
+    @staticmethod
+    def _select_preferred(
+        worker_pool: str,
+        priority: int,
+        fitting_queues: list[tuple[int | ResInfo, _ResourceQueue, int]],
+        resource_priorities: dict[str, int],
+    ) -> tuple[int | ResInfo, _ResourceQueue] | None:
+        fallback = None
+        for resources, queue, head_priority in fitting_queues:
+            if head_priority > priority:
+                continue
+            candidate = queue.preferred_head()
+            if candidate is None or candidate.prio != priority:
+                continue
+            pool = candidate.action.worker_pool_type
+            # Keep higher-priority work with a resource request ahead in its own pool.
+            if resource_priorities.get(pool, priority) > priority:
+                continue
+            if pool == worker_pool:
+                return resources, queue
+            if fallback is None:
+                fallback = resources, queue
+        return fallback
 
     def __execute_action(self, action, res, inline=False):
         logger.debug('Run %s with res %s', action, res)
@@ -192,11 +299,17 @@ class WorkerThreads(object):
                 self._active += 1
             self.__execute_action(action, res, inline=True)
         else:
-            pt = PrioritizedTask(prio=prio, schedule_strategy=self._schedule_strategy, action=action)
+            preferred = self._prefer_action is not None and self._prefer_action(action)
+            pt = PrioritizedTask(
+                prio=prio, schedule_strategy=self._schedule_strategy, action=action, preferred=preferred
+            )
             with self._condition:
                 self._active += 1
-                heapq.heappush(self._active_set[res], pt)
-                if len(self._active_set[res]) == 1:
+                queue = self._active_set[res]
+                queue.push(pt)
+                if preferred:
+                    self._queued_preferred += 1
+                if len(queue) == 1:
                     self._condition.notify()
 
     def __iter__(self):

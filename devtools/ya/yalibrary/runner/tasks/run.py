@@ -727,6 +727,10 @@ class RunNodeTask(object):
         return 0
 
     @property
+    def is_link(self) -> bool:
+        return self._node.kv.get('p') == 'LD'
+
+    @property
     def max_dist(self):
         return self._node.max_dist
 

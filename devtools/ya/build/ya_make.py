@@ -2359,9 +2359,20 @@ class YaMake:
 
     def _execute_build(self, callback, event):
         with stager.scope('dispatch_build'):
+            # The graph may have switched a small YT warmup from DistBuild to the local runner.
+            prioritize_linking = getattr(self.opts, 'prioritize_linking', False)
             if self.opts.use_distbuild:
+                if prioritize_linking:
+                    raise devtools.ya.core.yarg.FlagNotSupportedException(
+                        '--prioritize-linking is not supported with distributed builds'
+                    )
                 event.update(executor='classic', mode='distbuild')
                 return self._build_distbs(callback)
+            if prioritize_linking and self.opts.larry_addr is not None:
+                raise devtools.ya.core.yarg.FlagNotSupportedException(
+                    '--prioritize-linking is not supported with Larry'
+                )
+
             from devtools.ya.core import gsid
             from yalibrary.recipe_context import recipe_build_context
 

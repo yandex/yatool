@@ -56,6 +56,7 @@ class YaTestYaHandler(devtools.ya.core.yarg.OptsHandler):
                 is_ya_test=True,
                 strip_idle_build_results=True,
                 enable_locking=True,
+                include_link_priority_options=True,
             ),
             visible=True,
             extra_help=self.extra_help,

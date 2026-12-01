@@ -30,6 +30,7 @@ class MakeYaHandler(devtools.ya.core.yarg.OptsHandler):
                 free_build_targets=True,
                 strip_idle_build_results=True,
                 enable_locking=True,
+                include_link_priority_options=True,
             ),
             visible=True,
         )

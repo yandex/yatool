@@ -1507,6 +1507,39 @@ class YaMakeOptions(Options):
         ]
 
 
+class LinkPriorityOptions(Options):
+    def __init__(self) -> None:
+        self.prioritize_linking = False
+
+    @staticmethod
+    def consumer() -> list[ArgConsumer | ConfigConsumer]:
+        return [
+            ArgConsumer(
+                ['--prioritize-linking'],
+                help=(
+                    'Prefer ready link jobs over other jobs with the same priority when resources become available. '
+                    'Keeps existing concurrency limits. Set prioritize_linking = true in ya.conf to enable it by default. '
+                    'Supported by the local Python runner'
+                ),
+                hook=SetConstValueHook('prioritize_linking', True),
+                group=OPERATIONAL_CONTROL_GROUP,
+                visible=HelpLevel.ADVANCED,
+            ),
+            ArgConsumer(
+                ['--no-prioritize-linking'],
+                help='Disable link priority for this invocation, overriding ya.conf',
+                hook=SetConstValueHook('prioritize_linking', False),
+                group=OPERATIONAL_CONTROL_GROUP,
+                visible=HelpLevel.ADVANCED,
+            ),
+            ConfigConsumer('prioritize_linking'),
+        ]
+
+    def postprocess(self) -> None:
+        if not isinstance(self.prioritize_linking, bool):
+            raise ArgsValidatingException('prioritize_linking must be a boolean')
+
+
 class YaMakeLockOptions(Options):
     def __init__(self):
         self.locked = False
@@ -3750,8 +3783,10 @@ def ya_make_options(  # compat
     strip_idle_build_results=False,
     build_type='debug',
     enable_locking=False,
+    include_link_priority_options: bool = False,
 ):
     lock_options = [YaMakeLockOptions()] if enable_locking else []
+    link_options = [LinkPriorityOptions()] if include_link_priority_options else []
     return (
         [
             ShowHelpOptions(),
@@ -3800,6 +3835,7 @@ def ya_make_options(  # compat
             ContentUidsOptions(),
         ]
         + lock_options
+        + link_options
         + test_opts.test_options(
             cache_tests,
             test_size_filters=test_size_filters,

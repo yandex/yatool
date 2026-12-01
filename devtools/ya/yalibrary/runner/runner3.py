@@ -87,6 +87,11 @@ def run(
         raise
 
 
+def _is_link_action(action: object) -> bool:
+    # RunQueue forwards task attributes. Only RunNodeTask marks link actions.
+    return getattr(action, 'is_link', False)
+
+
 class CapCalculator:
     def __init__(self, host_health, max_cap: worker_threads.ResInfo, memory_limit: dict[str, float] | None):
         self._host_health = host_health
@@ -632,6 +637,9 @@ class TaskContext(object):
         worker_pools = {WorkerPoolType.BASE: self._threads + 1, WorkerPoolType.SERVICE: net_threads}
         strategy = schedule_strategy.Strategies.pick(self.opts.schedule_strategy, build_time_cache_availability)
         calc_cap = CapCalculator(self._app_ctx.host_health, max_cap, self.opts.memory_limit)
+        # In mixed builds, ready links should get freed resources before tests take them again.
+        # Finishing them makes more test binaries available without increasing concurrency.
+        prefer_action = _is_link_action if getattr(self.opts, 'prioritize_linking', False) else None
 
         self._workers = worker_threads.WorkerThreads(
             state=self.state,
@@ -640,6 +648,7 @@ class TaskContext(object):
             calc_cap=calc_cap,
             evlog=getattr(self._app_ctx, 'evlog', None),
             schedule_strategy=strategy,
+            prefer_action=prefer_action,
         )
 
         self._exit_stack.callback(self._workers.join)
