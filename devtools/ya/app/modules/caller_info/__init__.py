@@ -53,6 +53,8 @@ AGENTS: dict[str, Signature] = {
     'gemini': Signature(env='GEMINI_CLI'),
     'qwen': Signature(env='QWEN_CODE'),
     'replit': Signature(env='REPL_ID'),
+    # Bootstrap launchers explicitly mark agent invocations for ya.
+    'bootstrap': Signature(env='FROM_AGENT'),
 }
 
 # Jump ramp is the surface ya was launched through. The only one so far is
