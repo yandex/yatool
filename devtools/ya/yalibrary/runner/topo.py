@@ -1,5 +1,9 @@
 import collections
+import collections.abc
 import threading
+import typing
+
+_Node = typing.TypeVar('_Node', bound=collections.abc.Hashable)
 
 
 class DisjointSet(object):
@@ -103,6 +107,21 @@ class Topo(object):
                 if to_node not in self._completed:
                     self._who_awaits[to_node].append(from_node)
                     self._awaiting[from_node] += 1
+
+    def add_dep_nodes(self, from_node: _Node, to_nodes: collections.abc.Iterable[_Node]) -> list[_Node]:
+        """Add missing to_nodes and dependencies on them; return the added nodes.
+
+        Graph preparation threads call it per node: one lock acquisition instead of one per dependency
+        avoids lock convoys with the GIL while many worker threads are busy.
+        """
+        added: list[_Node] = []
+        with self._lock:
+            for to_node in to_nodes:
+                if to_node not in self._dsu:
+                    self.add_node(to_node)
+                    added.append(to_node)
+                self.add_deps(from_node, to_node)
+        return added
 
     def merge_nodes(self, node1, node2):
         with self._lock:

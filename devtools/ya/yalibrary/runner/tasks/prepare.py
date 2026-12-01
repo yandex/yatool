@@ -93,11 +93,7 @@ class PrepareAllNodesTask(UniqueTask):
                 self._ctx.task_cache(node, self._ctx.restore_from_dist_cache)
                 tp.schedule_node(node, when_ready=tp.notify_dependants)
             else:
-                for x in node.dep_nodes():
-                    if x not in tp:
-                        new_nodes.add(x)
-                        tp.add_node(x)
-                    tp.add_deps(node, x)
+                new_nodes.update(tp.add_dep_nodes(node, node.dep_nodes()))
 
                 def add_run_node(node, *args, **kwargs):
                     deps = (

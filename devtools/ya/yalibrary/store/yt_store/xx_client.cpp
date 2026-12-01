@@ -762,9 +762,8 @@ namespace NYa {
             return CheckDisabledAndDisableOnError(false, [&] {
                 Metrics_.SetTimeToFirstCallHas();
                 TPrepareResultPtr prepareResultPtr = PrepareControl_.GetValue();
-                bool has = DoHas(prepareResultPtr, uid);
-                DEBUG_LOG << "YT Probing " << uid << " => " << (has ? "True" : "False");
-                return has;
+                // No per-uid logging: the Python log hook serializes graph preparation threads.
+                return DoHas(prepareResultPtr, uid);
             });
         }
 
