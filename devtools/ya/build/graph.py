@@ -2,6 +2,7 @@ import base64
 import collections
 from concurrent.futures import ThreadPoolExecutor
 import contextlib2
+from contextlib import nullcontext
 import copy
 import logging
 import devtools.ya.test.suite_storage.suites as suite_storage
@@ -2883,31 +2884,36 @@ def _inject_tests(
     timer = exts.timer.Timer('inject_tests')
     print_status("Configuring tests execution")
 
-    tests = test_filter.filter_suites(tests, test_opts, tpc)
-    suite_to_recipes = {}
-    uniq_recipes = set()
-    for suite in tests:
-        if suite.recipes and (recipe_cmds := devtools.ya.test.dartfile.decode_recipe_cmdline(suite.recipes)):
-            recipe_bins = {cmd[0] for cmd in recipe_cmds}
-            suite_to_recipes.setdefault(suite.project_path, []).extend(recipe_bins)
-            uniq_recipes |= recipe_bins
-    if suite_to_recipes:
-        devtools.ya.core.report.telemetry.report(
-            devtools.ya.core.report.ReportTypes.RECIPES_USAGE,
-            {
-                'suite_to_recipes': suite_to_recipes,
-                'count': len(uniq_recipes),
-                'uniq_recipes': list(uniq_recipes),
-            },
-        )
-    tests = devtools.ya.test.test_node.filter_test_cases(tests, opts, test_opts)
+    def trace(name):
+        return stager.scope(name) if getattr(opts, '_buids_graph_progress', False) else nullcontext()
+
+    with trace('filter-test-suites'):
+        tests = test_filter.filter_suites(tests, test_opts, tpc)
+        suite_to_recipes = {}
+        uniq_recipes = set()
+        for suite in tests:
+            if suite.recipes and (recipe_cmds := devtools.ya.test.dartfile.decode_recipe_cmdline(suite.recipes)):
+                recipe_bins = {cmd[0] for cmd in recipe_cmds}
+                suite_to_recipes.setdefault(suite.project_path, []).extend(recipe_bins)
+                uniq_recipes |= recipe_bins
+        if suite_to_recipes:
+            devtools.ya.core.report.telemetry.report(
+                devtools.ya.core.report.ReportTypes.RECIPES_USAGE,
+                {
+                    'suite_to_recipes': suite_to_recipes,
+                    'count': len(uniq_recipes),
+                    'uniq_recipes': list(uniq_recipes),
+                },
+            )
+        tests = devtools.ya.test.test_node.filter_test_cases(tests, opts, test_opts)
 
     logger.debug("Generating build plan")
     plan = devtools.ya.build.build_plan.BuildPlan(graph)
 
     logger.debug("Preparing test suites")
     test_framer = devtools.ya.test.test_node.TestFramer(src_dir, plan, tpc, conf_error_reporter, test_opts)
-    tests = test_framer.prepare_suites(tests)
+    with trace('prepare-test-suites'):
+        tests = test_framer.prepare_suites(tests)
 
     logger.debug("Stripping static analysis irrelevant deps")
     _static_analysis_strip_deps(plan, tests)
@@ -2916,7 +2922,10 @@ def _inject_tests(
     requested, stripped = _split_stripped_tests(tests, test_opts)
     # Some tests may have unmet dependencies, so they won't be injected into the graph.
     # Thus the returned set can be lesser than input one. (See DEVTOOLS-6384 for additional details).
-    requested = devtools.ya.test.test_node.inject_tests(src_dir, plan, requested, test_opts, tpc, host_tool_resolver)
+    with trace('inject-test-nodes'):
+        requested = devtools.ya.test.test_node.inject_tests(
+            src_dir, plan, requested, test_opts, tpc, host_tool_resolver
+        )
     timer.show_step('inject tests for {}'.format(_get_target_platform_descriptor(tpc, opts)))
     logger.debug('injected %s tests for %s', len(requested), _get_target_platform_descriptor(tpc, opts))
 

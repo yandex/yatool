@@ -3,6 +3,7 @@ import devtools.ya.test.suite_storage.suites as suite_storage
 import logging
 import os
 import shutil
+import stat
 import tempfile
 import time
 import types
@@ -25,6 +26,51 @@ stage_begin_time = {}
 distbuild_mock_data_dir_env = "__DISTBUILD_MOCK_DIR"
 YA_MAKE_LOCK_FILE = 'ya_make.lock'
 YA_MAKE_LOCK_POLL_INTERVAL = 0.1
+
+
+class _GraphProgressConsumer(stage_tracer.Consumer):
+    """Send selected graph stages to the nonblocking pipe owned by the CI runner."""
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+
+    def filter(self, event) -> bool:
+        if event.group == 'build_handler':
+            return event.name in ('context_generating', 'save_context')
+        return event.group == 'graph' and (
+            event.name in ('get-tools', 'filter-test-suites', 'prepare-test-suites', 'inject-test-nodes', 'strip-graph')
+            or event.name.startswith(('gen-graph-json-', 'merge-target-graphs-', 'get-graph-', 'insert-tests-'))
+        )
+
+    def _emit(self, event, duration: float | None = None) -> None:
+        name = event.name[:160].encode('ascii', errors='replace').decode().replace('\n', '?').replace('\r', '?')
+        status = 'start' if duration is None else f'finish duration_s={duration:.3f}'
+        line = f'time={event.time:.3f} stage={name} {status}\n'
+        with contextlib.suppress(OSError):
+            os.write(self._fd, line.encode('ascii'))
+
+    def start(self, event) -> None:
+        self._emit(event)
+
+    def finish(self, event) -> None:
+        if event.start_time is not None:
+            self._emit(event, event.time - event.start_time)
+
+
+def _configure_graph_progress() -> bool:
+    # The CI runner passes a separate diagnostic pipe, so normal stderr stays available on failure.
+    raw_fd = os.environ.pop('YA_BUIDS_GRAPH_PROGRESS_FD', '')
+    if not raw_fd.isascii() or not raw_fd.isdecimal() or len(raw_fd) > 10 or int(raw_fd) < 3:
+        return False
+    fd = int(raw_fd)
+    try:
+        if not stat.S_ISFIFO(os.fstat(fd).st_mode) or os.get_blocking(fd):
+            return False
+        os.set_inheritable(fd, False)
+    except (OSError, OverflowError):
+        return False
+    stage_tracer.stage_tracer.add_consumer(_GraphProgressConsumer(fd), send_existing_events=False)
+    return True
 
 
 class _YaMakeLockWaitTask:
@@ -151,6 +197,9 @@ def monitoring_stage_finished(stage_name):
 
 def do_ya_make(params):
     import app_ctx  # XXX
+
+    if _configure_graph_progress():
+        params._buids_graph_progress = True
 
     if getattr(params, 'locked', False):
         lock_path = os.path.join(core_config.misc_root(), YA_MAKE_LOCK_FILE)
