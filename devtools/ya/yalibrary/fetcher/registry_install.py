@@ -37,7 +37,7 @@ from yalibrary.fetcher.ufetcher import UFetcherDownloader, UnableToFetchError
 logger = logging.getLogger(__name__)
 
 _LOCK_TIMEOUT = 600
-INSTALL_WAIT_TIMEOUT = 55
+INSTALL_WAIT_TIMEOUT = 300
 _INSTALL_EXIT_GRACE = 3
 _MAX_RESOLUTIONS = 10
 _RETRY_DELAYS = (1, 2, 4)
