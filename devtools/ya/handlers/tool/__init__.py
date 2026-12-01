@@ -1,6 +1,10 @@
+import contextlib
+import functools
 import json
 import os
 import sys
+import threading
+import time
 import logging
 import typing
 import requests
@@ -33,12 +37,15 @@ from devtools.ya.core.yarg import (
 
 import devtools.ya.app
 
+from devtools.ya.app.modules import caller_info
+from devtools.ya.core.report import ReportTypes, telemetry
 from devtools.ya.build.build_opts import CustomFetcherOptions, SandboxAuthOptions, ToolsOptions, UniversalFetcherOptions
 from devtools.ya.core.yarg.help import format_help, format_examples
 from devtools.ya.core.yarg.handler import print_formatted, SimpleHandler
 from yalibrary import tools
+from yalibrary.fetcher import registry_install
 from yalibrary.fetcher.tool_chain_fetcher import ExtraQuery
-from yalibrary.toolscache import lock_resource
+from yalibrary.toolscache import lock_resource, toolscache_enabled
 import devtools.ya.core.config
 import devtools.ya.core.respawn
 import exts.process
@@ -248,6 +255,7 @@ class YaToolOptions(Options):
     def __init__(self) -> None:
         super().__init__()
         self.tool = None  # Set by YaToolHandler.handle
+        self.tool_async_download = False
         self.list = False
         self.json = False
         self.flat_list = True
@@ -264,6 +272,11 @@ class YaToolOptions(Options):
         return [
             ArgConsumer(["--disable-fastpath"], help="Always run python ya tool version", hook=NoValueDummyHook()),
             ArgConsumer(
+                ["--tool-async-download"],
+                help="Check the S3 registry in the background and wait only when the selected tool is unavailable locally",
+                hook=SetConstValueHook("tool_async_download", True),
+            ),
+            ArgConsumer(
                 ["--release"],
                 help="Override Sandbox release filter",
                 hook=SetValueHook("release", values_limit=1),
@@ -271,7 +284,7 @@ class YaToolOptions(Options):
             ),
             ArgConsumer(
                 ["--attribute"],
-                help="Add or replace Sandbox resource attribute",
+                help="Add a Sandbox attribute or select an S3 version with version=VERSION",
                 hook=DictPutHook("attributes", default_value=""),
                 visible=False,
             ),
@@ -455,15 +468,294 @@ def do_tool(params: Params) -> None:
         print(tool.resource_url())
         return
 
+    request = None if toolscache_enabled() else tool.registry_request()
+    if request is not None:
+        watchdog = registry_install.InstallationWatchdog(tool.name, registry_install.installation_deadline())
+        launch = _RegistryToolLaunch(params, request, watchdog.deadline)
+        try:
+            launch.start(params)
+            _run_registry_tool(params, launch, watchdog)
+        except registry_install.RegistryInstallTimeout:
+            launch.report_timeout()
+            raise
+        return
+
+    # Allow Ctrl-C while the legacy tool is fetched.
+    tool_path = _platform_executable(exts.asyncthread.future(tool.executable)())
+    _finish_tool(params, tool_path)
+
+
+def _run_registry_tool(
+    params: Params, launch: '_RegistryToolLaunch', watchdog: registry_install.InstallationWatchdog
+) -> None:
+    tool = params.tool
+    for _ in range(3):
+        selection = launch.executable()
+        if selection is None:
+            tool.use_registry_root(None)
+            break
+        root, tool_path = selection
+        with launch.install.hold_use(root, wait_deadline=launch.wait_deadline) as lease:
+            if lease is None:
+                continue
+            try:
+                tool.use_registry_root(root)
+
+                @contextlib.contextmanager
+                def admit_launch() -> typing.Iterator[None]:
+                    with launch.install.hold_launch(root, wait_deadline=launch.wait_deadline) as available:
+                        if not available:
+                            raise FileNotFoundError(tool_path)
+                        if not windows.on_win():
+                            lease.inherit_on_exec()
+                        yield
+
+                _finish_tool(params, tool_path, registry=launch, launch_context=admit_launch, watchdog=watchdog)
+                watchdog.cancel()
+                return
+            except FileNotFoundError:
+                # If it is still available, exec failed for another reason (e.g. missing interpreter).
+                if os.path.isfile(tool_path) and launch.install.is_available(root):
+                    raise
+    else:
+        raise registry_install.RegistryInstallError(f'The installed S3 tool {tool.name} disappeared before launch')
+
+    # A frozen S3 selector may still use the legacy cached metadata path.
+    tool_path = _platform_executable(launch.run_until_deadline(tool.executable))
+    _finish_tool(params, tool_path, watchdog=watchdog)
+    watchdog.cancel()
+
+
+def _platform_executable(path: str) -> str:
+    if windows.on_win() and not path.endswith('.exe'):
+        return path + '.exe'
+    return path
+
+
+class _RegistryToolLaunch:
+    def __init__(self, params: Params, request: registry_install.RegistryRequest, wait_deadline: float) -> None:
+        self.tool = params.tool
+        self.install = registry_install.RegistryInstallation(request)
+        self.force_refetch = params.force_refetch
+        self._printing_path = params.print_path or params.print_toolchain_path
+        self.must_wait = bool(params.force_refetch or os.environ.get('YA_TOOL_FORCE_UPDATE'))
+        self.worker: registry_install.DetachedWorker | None = None
+        self.wait_deadline = wait_deadline
+        self.error: registry_install.RegistryInstallError | None = None
+        self._did_report = False
+        self._did_warn = False
+        self._async = False
+        self._reported_installers: set[int] = set()
+        self._deadline_report = self._installation_report(registry_install.InstallMode.SYNC)
+
+    def start(self, params: Params) -> None:
+        request = self.install.request
+        if request.frozen:
+            return
+        needs_install = self.must_wait or self._local_executable() is None
+
+        self._async = self._async_enabled(params)
+        if self._async:
+            self._deadline_report = self._installation_report(registry_install.InstallMode.ASYNC)
+            try:
+                self.worker = self.run_until_deadline(
+                    lambda: registry_install.start_worker(
+                        request,
+                        tool=self.tool.name,
+                        force_refetch=self.force_refetch,
+                        report=telemetry.is_reporting(ReportTypes.TOOL_REGISTRY_INSTALL),
+                        wait_deadline=self.wait_deadline,
+                        accept_local=needs_install and not self.must_wait,
+                        accept_peer=not self.must_wait,
+                    )
+                )
+                return
+            except OSError:
+                logger.debug('Cannot start the S3 tool registry worker', exc_info=True)
+                if not needs_install:
+                    return
+                self._update_here(wait_for_lock=True, accept_local=not self.must_wait)
+        elif needs_install or not self.install.fresh():
+            self._update_here(wait_for_lock=needs_install, accept_local=needs_install and not self.must_wait)
+
+    @staticmethod
+    def _async_enabled(params: Params) -> bool:
+        if params.tool_async_download:
+            return True
+        import app_ctx
+
+        detected = caller_info.get_caller_info_from_context(app_ctx, timeout=devtools.ya.app.CALLER_DETECTION_TIMEOUT)
+        return bool(detected and detected.get('agent'))
+
+    def run_until_deadline(self, action):
+        """Let the owner retain its locks until the operation finishes or the process exits."""
+        if time.monotonic() >= self.wait_deadline:
+            raise registry_install.RegistryInstallTimeout(f'Timed out waiting for {self.tool.name} installation')
+        settled = threading.Event()
+
+        def run():
+            try:
+                return action()
+            finally:
+                settled.set()
+
+        result = exts.asyncthread.future(run)
+        while not settled.is_set():
+            remaining = self.wait_deadline - time.monotonic()
+            if remaining <= 0:
+                raise registry_install.RegistryInstallTimeout(f'Timed out waiting for {self.tool.name} installation')
+            settled.wait(min(remaining, 1))
+        return result()
+
+    def _installation_report(self, mode: registry_install.InstallMode) -> registry_install.InstallationReport:
+        return registry_install.InstallationReport(
+            self.tool.name,
+            self.install.request,
+            mode,
+            'ya',
+            lambda event: telemetry.report(ReportTypes.TOOL_REGISTRY_INSTALL, event),
+        )
+
+    def report_timeout(self) -> None:
+        self._deadline_report.timeout()
+
+    def _update_here(self, *, wait_for_lock: bool, accept_local: bool = False, retry: bool = True) -> None:
+        report = self._deadline_report = self._installation_report(registry_install.InstallMode.SYNC)
+        try:
+            self.run_until_deadline(
+                lambda: self.install.update(
+                    tool=self.tool.name,
+                    mode=registry_install.InstallMode.SYNC,
+                    force_refetch=self.force_refetch,
+                    wait_for_lock=wait_for_lock,
+                    report=report,
+                    local_ready=(lambda: self._local_executable() is not None) if accept_local else None,
+                    on_contention=self._report_waiting if self._async else None,
+                    wait_deadline=self.wait_deadline,
+                    accept_peer=not self.must_wait,
+                    retry=retry,
+                )
+            )
+        except registry_install.RegistryInstallError as error:
+            self.error = error
+        else:
+            self.error = None
+
+    def _local_executable(self) -> tuple[str, str] | None:
+        for root in self.install.local_roots():
+            path = self.tool.registry_executable(root)
+            if not (self._printing_path and path == root):
+                path = _platform_executable(path)
+            if self._printing_path or os.path.isfile(path):
+                return root, path
+        return None
+
+    def _use(self, local: tuple[str, str]) -> tuple[str, str]:
+        if not self._did_warn:
+            reason = str(self.error) if self.error else self.install.last_error()
+            if reason:
+                logger.warning('Using installed %s after S3 registry update failed: %s', self.tool.name, reason)
+                self._did_warn = True
+        return local
+
+    def executable(self) -> tuple[str, str] | None:
+        if self.install.request.frozen:
+            # Explicit force flags retain their legacy behavior with a frozen resolver.
+            return None if self.must_wait else self._local_executable()
+        if not self.must_wait and (local := self._local_executable()) is not None:
+            return self._use(local)
+        if self.worker is not None:
+            status = self._wait_for_worker(self.wait_deadline)
+            if status is None:
+                if (local := self._local_executable()) is not None:
+                    return self._use(local)
+                status = self._wait_for_worker(self.wait_deadline, wait_for_result=True)
+            self.worker = None
+            if status is registry_install.UpdateResult.BUSY:
+                logger.debug('Detached S3 installer for %s found a busy lock; waiting in ya', self.tool.name)
+            if status is registry_install.UpdateResult.BUSY or isinstance(
+                status, registry_install.DetachedWorkerExited
+            ):
+                # The same lock prevents us from downloading while a satellite still owns the installation.
+                self._update_here(wait_for_lock=True, accept_local=not self.must_wait)
+            elif isinstance(status, registry_install.RetriableRegistryInstallError):
+                self._update_here(wait_for_lock=True, accept_local=not self.must_wait, retry=False)
+            elif isinstance(status, registry_install.RegistryInstallError):
+                self.error = status
+        if self.must_wait and self.error:
+            raise self.error
+        self.must_wait = False
+        if (local := self._local_executable()) is not None:
+            return self._use(local)
+        if not self.error:
+            self._update_here(wait_for_lock=True, accept_local=True)
+            if (local := self._local_executable()) is not None:
+                return self._use(local)
+        if self.error:
+            raise self.error
+        raise registry_install.RegistryInstallError(f'No usable local S3 installation of {self.tool.name}')
+
+    def _wait_for_worker(
+        self, deadline: float, *, wait_for_result: bool = False
+    ) -> registry_install.UpdateResult | registry_install.RegistryInstallError | None:
+        worker = self.worker
+        assert worker is not None
+        while time.monotonic() < deadline:
+            if (status := worker.poll()) is not None:
+                return status
+            if not (wait_for_result or self.must_wait) and self._local_executable() is not None:
+                return None
+            self._report_waiting()
+            time.sleep(0.05)
+        raise registry_install.RegistryInstallTimeout(f'Timed out waiting for {self.tool.name} installation')
+
+    def _report_waiting(self) -> None:
+        if (owner := self.install.installation_owner()) is None:
+            return
+        pid, mode = owner
+        if pid in self._reported_installers:
+            return
+        self._reported_installers.add(pid)
+        request = self.install.request
+        role = 'satellite' if mode is registry_install.InstallMode.ASYNC else 'foreground installer'
+        logger.info(
+            'Waiting for S3 tool %s (%s:%s, %s PID %d)', self.tool.name, request.bottle, request.version, role, pid
+        )
+
+    def report_execution(self, event: dict) -> None:
+        if not self._did_report:
+            self._did_report = True
+            telemetry.report(ReportTypes.TOOL_EXECUTION, event)
+
+
+@contextlib.contextmanager
+def _checked_exec_handoff(
+    watchdog: registry_install.InstallationWatchdog,
+    launch_context: typing.Callable[[], contextlib.AbstractContextManager[None]] | None,
+) -> typing.Iterator[None]:
+    with launch_context() if launch_context is not None else contextlib.nullcontext():
+        watchdog.check()
+        yield
+        # Windows returns from the spawn before waiting for the tool. A failed spawn keeps the timer active.
+        watchdog.cancel()
+
+
+def _finish_tool(
+    params: Params,
+    tool_path: str,
+    *,
+    registry: _RegistryToolLaunch | None = None,
+    launch_context: typing.Callable[[], contextlib.AbstractContextManager[None]] | None = None,
+    watchdog: registry_install.InstallationWatchdog | None = None,
+) -> None:
+    tool = params.tool
     extra_args = params.args
-
-    # The executable() method starts tool fetching
-    # Do it in an async thread to allow break the program with Ctrl-C
-    tool_path = exts.asyncthread.future(tool.executable)()
-
-    if windows.on_win() and not tool_path.endswith('.exe'):  # XXX: hack
-        logger.debug('Rename tool for win: %s', tool_path)
-        tool_path += '.exe'
+    if watchdog:
+        watchdog.check()
+    if registry and not registry.install.is_available(tool.toolchain_root()):
+        raise FileNotFoundError(tool_path)
+    if registry and (params.print_path or params.print_toolchain_path):
+        registry.install.retain_printed_path(tool.toolchain_root())
 
     lock_result = False
 
@@ -518,24 +810,28 @@ def do_tool(params: Params) -> None:
                 ' https://docs.yandex-team.ru/devtools/intro/quick-start-guide#arc-setup'
             )
             raise ArgsValidatingException(message)
-        from devtools.ya.core.report import telemetry, ReportTypes
-
-        telemetry.report(
-            ReportTypes.TOOL_EXECUTION,
-            {
-                'tool_launch_method': 'python_tool_launcher',
-                'tool_name': tool.name,
-                'tool_path': tool_path,
-                'extra_args': extra_args,
-            },
-        )
-        exts.process.execve(tool_path, extra_args, env=env)
+        event = {
+            'tool_launch_method': 'python_tool_launcher',
+            'tool_name': tool.name,
+            'tool_path': tool_path,
+            'extra_args': extra_args,
+        }
+        if registry:
+            if not registry.install.is_available(tool.toolchain_root()):
+                raise FileNotFoundError(tool_path)
+            registry.report_execution(event)
+        else:
+            telemetry.report(ReportTypes.TOOL_EXECUTION, event)
+        handoff = functools.partial(_checked_exec_handoff, watchdog, launch_context) if watchdog is not None else None
+        exts.process.execve(tool_path, extra_args, env=env, launch_context=handoff)
+    elif registry:
+        raise FileNotFoundError(tool_path)
     else:
         raise ArgsValidatingException(
             TOOL_REAL_AND_SUPPOSED_PATHS_ARE_MISSMATCHED_MSG.format(tool_name=tool.name, tool_path=tool_path)
         )
 
-    if lock_result:
+    if lock_result and registry is None:
         lock_resource(tool.toolchain_root())
 
 

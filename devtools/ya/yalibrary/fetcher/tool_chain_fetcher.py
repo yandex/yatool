@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import requests
 import sys
 import time
@@ -22,6 +23,7 @@ from devtools.ya.core import config
 
 from yalibrary.fetcher.uri_parser import parse_resource_uri
 
+from .registry_install import RegistryRequest
 from .common import BINARY, stringify_memoize, ProgressPrinter, get_sandbox_token
 from .cache_helper import (
     install_symlink,
@@ -177,6 +179,9 @@ class _ToolChainFetcherBase(object):
     def resource_id_from_cache(self):
         raise NotImplementedError()
 
+    def registry_request(self) -> RegistryRequest | None:
+        return None
+
 
 class _ToolChainFetcherImplBase(_ToolChainFetcherBase):
     def __init__(self, root, toolchain_name, platform_replacements, for_platform, binname, force_refetch, download_fn):
@@ -230,7 +235,25 @@ class _ToolChainByPlatformFetcher(_ToolChainFetcherImplBase):
             root, name, platform_replacements, for_platform, binname, force_refetch, download_fn
         )
         self.__by_platform = by_platform
+        self.__bottle_name = bottle_name
         self.__tool_registry_enabled = tool_registry.is_enabled(bottle_name)
+
+    def registry_request(self) -> RegistryRequest | None:
+        if not self.__tool_registry_enabled or config.has_mapping():
+            return None
+        resource_desc = self._get_matched_resource()
+        parsed = parse_resource_uri(self._get_resource_uri(resource_desc))
+        if parsed.resource_type != 'sbr':
+            return None
+        return RegistryRequest(
+            root=self._root,
+            bottle=self.__bottle_name,
+            platforms=[self._platform],
+            query={},
+            resource_id=parsed.resource_id,
+            binname=self._binname,
+            strip_prefix=resource_desc.get('strip_prefix'),
+        )
 
     def resource_id_from_cache(self):
         _, resource = self._get_resolved_resource()
@@ -325,11 +348,19 @@ class _ToolChainLatestMatchedResourceFetcher(_ToolChainFetcherImplBase):
         self.__tool_registry_enabled = tool_registry.is_enabled(bottle_name)
         self.__tool_registry_identity = tool_registry.get_identity() if self.__tool_registry_enabled else None
         if self.__tool_registry_enabled and not config.has_mapping() and extra_query:
-            raise UnsupportedToolRegistryQueryError(
-                '{}: --release, --attribute and --no-attribute are not supported by tool registry'.format(
-                    toolchain_name
+            version = extra_query.attributes.get('version')
+            if (
+                extra_query.releases is not None
+                or set(extra_query.attributes) != {'version'}
+                or version is None
+                or re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]*', version) is None
+            ):
+                raise UnsupportedToolRegistryQueryError(
+                    (
+                        '{}: --release, --attribute and --no-attribute are not supported by tool registry, '
+                        'except --attribute version=VERSION'
+                    ).format(toolchain_name)
                 )
-            )
         self.__extra_query_digest = extra_query.digest() if extra_query else None
         if params.get('ignore_platform', False):
             self.__platforms = []
@@ -377,6 +408,20 @@ class _ToolChainLatestMatchedResourceFetcher(_ToolChainFetcherImplBase):
             if full_platform not in result:
                 result.append(full_platform)
         return result
+
+    def registry_request(self) -> RegistryRequest | None:
+        if not self.__tool_registry_enabled or config.has_mapping():
+            return None
+        return RegistryRequest(
+            root=self._root,
+            bottle=self.__bottle_name,
+            platforms=self.__tool_registry_platforms,
+            query=self.__params['query'],
+            legacy_info_path=self._get_info_path(),
+            update_interval=self.__update_interval,
+            binname=self._binname,
+            frozen=self.__is_auto_update_disabled,
+        )
 
     def resource_id_from_cache(self):
         return self._get_matched_resource().public_uri()

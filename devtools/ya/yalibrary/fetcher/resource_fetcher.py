@@ -100,7 +100,13 @@ def fetch_resource_if_need(
     strip_prefix=None,
     force_universal_fetcher=True,
     docker_config_path=None,
+    downloader_factory=None,
 ):
+    """Fetch and deploy a resource.
+
+    An optional downloader factory receives the resolved URI, progress callback,
+    packed-directory flag, resource info and resource type. It returns a download callable.
+    """
     global FALLBACK_MSG_LOGGED
 
     use_universal_fetcher = force_universal_fetcher
@@ -143,6 +149,7 @@ def fetch_resource_if_need(
             use_universal_fetcher,
             docker_config_path,
             skopeo_binary,
+            **({'downloader_factory': downloader_factory} if downloader_factory is not None else {}),
         )
         return downloader(download_to)
 
@@ -190,6 +197,7 @@ def _get_downloader(
     use_universal_fetcher,
     docker_config_path=None,
     skopeo_binary=None,
+    downloader_factory=None,
 ):
     resource_info = {
         'file_name': parsed_uri.resource_id[:20],
@@ -199,9 +207,7 @@ def _get_downloader(
     if config.has_mapping():
         parsed_uri, resource_info = get_mapped_parsed_uri_and_info(parsed_uri, config.mapping(), resource_info)
 
-    if use_universal_fetcher:
-        import yalibrary.fetcher.ufetcher as ufetcher
-
+    if use_universal_fetcher or downloader_factory is not None:
         # TODO: kuzmich321 (ufetcher) seems like there can be a better way?
         if parsed_uri.resource_type == 'http' and parsed_uri.fetcher_meta:
             fetcher_meta = parsed_uri.resource_uri.partition('#')[2]
@@ -209,13 +215,21 @@ def _get_downloader(
         else:
             what_to_download = parsed_uri.resource_url or parsed_uri.resource_uri
 
-        return ufetcher.UFetcherDownloader(
-            ufetcher.get_ufetcher(docker_config_path=docker_config_path, skopeo_binary=skopeo_binary),
+        download_args = (
             what_to_download,
             progress_callback,
             keep_directory_packed,
             resource_info if config.has_mapping() or parsed_uri.resource_type in ('http', 'docker') else None,
             parsed_uri.resource_type,
+        )
+        if downloader_factory is not None:
+            return downloader_factory(*download_args)
+
+        import yalibrary.fetcher.ufetcher as ufetcher
+
+        return ufetcher.UFetcherDownloader(
+            ufetcher.get_ufetcher(docker_config_path=docker_config_path, skopeo_binary=skopeo_binary),
+            *download_args,
         )
 
     if parsed_uri.resource_type == 'http':

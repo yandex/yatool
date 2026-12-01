@@ -12,7 +12,9 @@ import devtools.ya.build.ya_make as ym
 from exts import fs
 from devtools.ya.core.common_opts import CustomBuildRootOptions
 from devtools.ya.build.build_opts import LocalCacheOptions, parse_size_arg, parse_timespan_arg
+from devtools.ya.yalibrary.singleton_lock.resource import ResourceLock
 from library.python.windows import on_win
+from yalibrary.fetcher.registry_install import tool_cache_lock_path
 from yalibrary.runner import result_store
 import yalibrary.toolscache as tc
 
@@ -238,9 +240,14 @@ def _clean_log_viewer_cache():
 def _clean_tools():
     running_ya_bin_dir = os.path.dirname(sys.argv[0])
     base_running_ya_bin_dir = os.path.basename(running_ya_bin_dir).replace('_d', '')
+    tool_root = cc.tool_root()
+    tools_dir = os.path.dirname(tool_root)
+    cache_lock_path = str(tool_cache_lock_path(tool_root))
     errors = 0
-    for i in os.listdir(os.path.dirname(cc.tool_root())):
-        full_path = os.path.join(os.path.dirname(cc.tool_root()), i)
+    for i in os.listdir(tools_dir):
+        full_path = os.path.join(tools_dir, i)
+        if full_path == cache_lock_path:
+            continue
         if i == 'v4':
             if len(glob.glob(os.path.join(full_path, '*.corrupted'))) == 0:
                 tc.unlock_all()
@@ -248,6 +255,19 @@ def _clean_tools():
             else:
                 errors += 1
         elif full_path == running_ya_bin_dir:
+            continue
+        elif full_path == tool_root:
+            try:
+                # The shared guard covers both managed S3 generations and adopted legacy tools.
+                with ResourceLock(cache_lock_path).hold(write=True, blocking=False) as idle:
+                    if idle:
+                        logger.debug('Cleaning tool cache %s', full_path)
+                        fs.remove_tree_safe(full_path)
+                    else:
+                        logger.info('Keeping tool cache %s while an S3 tool is in use or being installed', full_path)
+            except OSError:
+                errors += 1
+                logger.warning('Cannot lock tool cache %s for cleanup', full_path, exc_info=True)
             continue
         elif os.path.isfile(full_path):
             try:

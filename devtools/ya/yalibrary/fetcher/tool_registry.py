@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import threading
+import time
 
 import requests
 
@@ -22,6 +23,7 @@ class Resource:
     resource_id: str | None
     integrity: str
     url: str
+    version: str | None = None
 
 
 def is_enabled(bottle_name=None) -> bool:
@@ -32,12 +34,19 @@ def get_identity() -> str | None:
     return _get_tool_registry().get_identity()
 
 
-def find_resource(bottle_name, query, platforms) -> Resource | None:
-    return _get_tool_registry().find_resource(bottle_name, query, platforms)
+def find_resource(bottle_name, query, platforms, *, deadline: float | None = None) -> Resource | None:
+    return _get_tool_registry().find_resource(bottle_name, query, platforms, deadline=deadline)
 
 
-def get_resource(resource_id) -> Resource | None:
-    return _get_tool_registry().get_resource(resource_id)
+def get_resource(resource_id, *, deadline: float | None = None) -> Resource | None:
+    return _get_tool_registry().get_resource(resource_id, deadline=deadline)
+
+
+def owns_cached_resource(bottle_name: str, query: dict, platforms: list[str], resource_id: int, url: str) -> bool:
+    registry = _get_tool_registry()
+    return url == registry.url(registry.resource_path(resource_id)) or any(
+        url == registry.url(path) for path in registry.bottle_paths(bottle_name, query, platforms)
+    )
 
 
 class _ToolRegistry:
@@ -74,37 +83,48 @@ class _ToolRegistry:
             return False
         return bottle_name is None or bottle_name in self._config.get(self._CFG_BOTTLES, {})
 
-    def find_resource(self, bottle_name, query, platforms) -> Resource | None:
+    def bottle_paths(self, bottle_name: str, query: dict, platforms: list[str]):
         assert self.is_enabled(bottle_name)
-        bottle_path_template = self._bottle_path_template
-        bottle_config = self._config.get(self._CFG_BOTTLES, {}).get(bottle_name, {})
-        if override_template := bottle_config.get(self._CFG_BOTTLE_PATH_TEMPLATE):
-            bottle_path_template = override_template
+        config = self._config[self._CFG_BOTTLES][bottle_name]
+        template = config.get(self._CFG_BOTTLE_PATH_TEMPLATE) or self._bottle_path_template
         attributes = query.get("attributes", {}).copy()
         attributes.setdefault("version", "latest")
         for platform in platforms or ("any",):
-            path = bottle_path_template.format(
+            yield template.format(
                 bottle=bottle_name, release=query.get("releases", "stable"), platform=platform, **attributes
             )
-            if (result := self._get_resource_info(path)) is not None:
+
+    def find_resource(self, bottle_name, query, platforms, *, deadline: float | None = None) -> Resource | None:
+        for path in self.bottle_paths(bottle_name, query, platforms):
+            if (result := self._get_resource_info(path, deadline=deadline)) is not None:
                 if result.resource_id is None:
                     return result
-                return self.get_resource(result.resource_id)
+                return self.get_resource(result.resource_id, deadline=deadline)
         return None
 
-    def get_resource(self, resource_id) -> Resource | None:
-        assert self._enabled
-        path = self._resource_path_template.format(resource_id=resource_id)
-        return self._get_resource_info(path, expected_resource_id=str(resource_id))
+    def url(self, path: str) -> str:
+        return "/".join([self._base_url.rstrip("/"), path.lstrip("/")])
 
-    def _get_resource_info(self, path: str, expected_resource_id=None) -> Resource | None:
-        url = "/".join([self._base_url.rstrip("/"), path.lstrip("/")])
+    def resource_path(self, resource_id):
+        return self._resource_path_template.format(resource_id=resource_id)
+
+    def get_resource(self, resource_id, *, deadline: float | None = None) -> Resource | None:
+        assert self._enabled
+        return self._get_resource_info(
+            self.resource_path(resource_id), expected_resource_id=str(resource_id), deadline=deadline
+        )
+
+    def _get_resource_info(
+        self, path: str, expected_resource_id=None, *, deadline: float | None = None
+    ) -> Resource | None:
+        url = self.url(path)
+        timeout = _REQUEST_TIMEOUT if deadline is None else min(_REQUEST_TIMEOUT, deadline - time.monotonic())
+        if timeout <= 0:
+            raise requests.Timeout('S3 registry installation deadline expired before HEAD')
         try:
-            response = requests.head(url, timeout=_REQUEST_TIMEOUT)
+            response = requests.head(url, timeout=timeout)
         except requests.ConnectionError as error:
-            raise requests.ConnectionError(
-                "Cannot connect to tool registry object '{}': {}".format(url, error)
-            ) from error
+            raise type(error)("Cannot connect to tool registry object '{}': {}".format(url, error)) from error
         if response.status_code in (requests.codes.unauthorized, requests.codes.forbidden):
             raise requests.HTTPError(
                 "Access to tool registry object '{}' is denied (HTTP {})".format(url, response.status_code),
@@ -126,7 +146,9 @@ class _ToolRegistry:
                 )
             )
 
-        return Resource(resource_id=resource_id, integrity=integrity, url=url)
+        return Resource(
+            resource_id=resource_id, integrity=integrity, url=url, version=response.headers.get('x-amz-meta-version')
+        )
 
 
 _tool_registry = None

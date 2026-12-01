@@ -25,6 +25,7 @@ class ReportTypes(object):
     ALL = 'all'  # <<< reserved for use in reports filter
     EXECUTION = 'execution'
     TOOL_EXECUTION = 'tool_execution'
+    TOOL_REGISTRY_INSTALL = 'tool_registry_install'
     RUN_YMAKE = 'run_ymake'
     FAILURE = 'failure'
     TIMEIT = 'timeit'
@@ -86,6 +87,10 @@ class CompositeTelemetry:
         if hasattr(entry, '__call__'):
             entry = self._backends[name] = entry()
         return entry
+
+    def is_reporting(self, key):
+        # type: (str) -> bool
+        return not self.no_backends and (ReportTypes.ALL in self._report_events or key in self._report_events)
 
     def report(self, key, value, namespace=default_namespace(), urgent=False):
         if self.no_backends:

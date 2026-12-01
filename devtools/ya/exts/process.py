@@ -1,3 +1,4 @@
+import contextlib
 import enum
 import logging
 import os
@@ -94,6 +95,15 @@ def popen(*args, **kwargs):
     return subprocess.Popen(*args, **kwargs)
 
 
+@contextlib.contextmanager
+def _exec_handoff(launch_context):
+    if launch_context is None:
+        yield
+    else:
+        with launch_context():
+            yield
+
+
 # function below uses special code for win instead of os.execve because of: https://bugs.python.org/issue9148
 def execve(
     exec_path,
@@ -102,7 +112,9 @@ def execve(
     cwd=None,
     transfer_type=ControlTransferType.EXEC,
     transfer_details=None,
+    launch_context=None,
 ):
+    """Transfer control, holding the optional context only across process dispatch."""
     from library.python import tmp
 
     tmp.remove_tmp_dirs(env)
@@ -122,14 +134,16 @@ def execve(
         logging.shutdown()
         if cwd:
             os.chdir(cwd)
-        os.execve(exec_path, [exec_path] + args, env)  # after this call no return in current process
+        with _exec_handoff(launch_context):
+            os.execve(exec_path, [exec_path] + args, env)  # after this call no return in current process
         assert False, 'WTF: no return from os.execve: {}.'.format([exec_path] + args)
 
     _run_pre_execve_hooks()
     logging.shutdown()
     if env:
         env = ensure_str_deep(env)
-    spr = popen([exec_path] + args, env=env, cwd=cwd)  # emulate exec for win
+    with _exec_handoff(launch_context):
+        spr = popen([exec_path] + args, env=env, cwd=cwd)  # emulate exec for win
     spr.wait()
     sys.exit(spr.returncode)
 

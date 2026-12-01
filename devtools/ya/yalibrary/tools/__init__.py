@@ -7,6 +7,7 @@ import os
 import threading
 import typing
 from collections import defaultdict
+from dataclasses import replace
 
 import devtools.ya.core.config
 import yalibrary.fetcher.tool_chain_fetcher
@@ -16,6 +17,7 @@ import devtools.libs.yaplatform.python.platform_map as platform_map
 import yalibrary.toolscache as toolscache
 
 from yalibrary.fetcher.tool_chain_fetcher import ExtraQuery
+from yalibrary.fetcher.registry_install import RegistryRequest
 from typing import NotRequired
 
 logger = logging.getLogger(__name__)
@@ -101,20 +103,27 @@ class _Bottle:
     def get_resource_id_from_cache(self) -> str:
         return self.__fetcher.resource_id_from_cache()
 
-    def get_executable(self, name: str | None) -> str:
+    def registry_request(self, name: str | None) -> RegistryRequest | None:
+        request = self.__fetcher.registry_request()
+        if request is None:
+            return None
+        suffix = self._executable_suffix(name)
+        return replace(request, executable=tuple(suffix) if suffix else None)
+
+    def _executable_suffix(self, name: str | None) -> list[str]:
         if not self.__executable:
-            return self.resolve()
+            return []
         if isinstance(self.__executable, dict):
-            # это tar архив с потенциально несколькими бинарниками
             if name not in self.__executable:
                 raise Exception('Cannot find ' + name)
-            suffix = self.__executable[name]
-            path = self.resolve()
-            return exts.path2.normpath(os.path.join(path, *suffix))
-        else:
-            # этот файл - сам является бинарником, это не архив!
-            path = self.resolve()
-            return exts.path2.normpath(os.path.join(path, self.__executable))
+            return self.__executable[name]
+        return [self.__executable]
+
+    def get_executable(self, name: str | None, *, root: str | None = None) -> str:
+        suffix = self._executable_suffix(name)
+        if root is None:
+            root = self.resolve()
+        return exts.path2.normpath(os.path.join(root, *suffix)) if suffix else root
 
 
 def tools(parent: typing.Iterable[str] | None = None, visible_only: bool = True) -> list['_ToolConfig']:
@@ -202,6 +211,17 @@ class _XTool:
         if self._toolchain_root is None:
             self._toolchain_root = self._bottle.resolve(cache=self._cache)
         return self._toolchain_root
+
+    def registry_request(self) -> RegistryRequest | None:
+        if self._location.get('system'):
+            return None
+        return self._bottle.registry_request(self._location.get('executable'))
+
+    def registry_executable(self, root: str) -> str:
+        return self._bottle.get_executable(self._location.get('executable'), root=root)
+
+    def use_registry_root(self, root: str | None) -> None:
+        self._toolchain_root = root
 
     def executable(self) -> str:
         assert self._tool_cfg.type != ToolType.PARENT, "Not applicable to parent tool"

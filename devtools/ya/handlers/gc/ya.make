@@ -13,7 +13,9 @@ PEERDIR(
     devtools/ya/core/config
     devtools/ya/core/yarg
     devtools/ya/exts
+    devtools/ya/yalibrary/fetcher
     devtools/ya/yalibrary/runner
+    devtools/ya/yalibrary/singleton_lock/resource
     devtools/ya/yalibrary/store
     devtools/ya/yalibrary/toolscache
     library/python/fs
