@@ -167,12 +167,12 @@ class TsCheckSuite(BaseFrontendSuite):
 
     def get_test_dependencies(self):
         # this list is used to build correct `deps` in test node
-        # add package.json to dependencies so test node will be connected to PREPARE_DEPS
+        # Connect the test node to PREPARE_DEPS through its workspace config.
         # self.meta.custom_dependencies are from DEPENDS macro
         return sorted(
             set(
                 [x for x in self.meta.custom_dependencies.split(" ") if x and not x == "$TEST_DEPENDS_VALUE"]
-                + [self._abs_build_path("package.json")]
+                + [self._abs_build_path("pnpm-workspace.yaml")]
             )
         )
 
