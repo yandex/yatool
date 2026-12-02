@@ -1,5 +1,7 @@
 import sys
 
+import app_config
+
 from devtools.ya.core import yarg
 from devtools.ya.core.yarg import groups
 
@@ -24,6 +26,22 @@ def validate_yt_publication_selection(address, options):
         raise yarg.ArgsValidatingException('Metadata-only Yndexer uploads are not supported with Larry')
     if getattr(options, 'clear_build', False):
         raise yarg.ArgsValidatingException('Forced execution cannot be combined with YT publication')
+
+
+def validate_bazel_publication_selection(address: str | None, options: object) -> None:
+    if getattr(options, 'bazel_remote_readonly', True):
+        return
+    if not app_config.in_house:
+        raise yarg.ArgsValidatingException('--bazel-remote-put is not supported with Larry')
+    if not getattr(options, 'bazel_remote_store', False):
+        raise yarg.ArgsValidatingException('--bazel-remote-put requires --bazel-remote-store with Larry')
+    if not (address or '').startswith(SYNC_ADDRESS):
+        raise yarg.ArgsValidatingException('--bazel-remote-put requires an isolated sync Larry address')
+    if getattr(options, 'clear_build', False):
+        raise yarg.ArgsValidatingException('Forced execution cannot be combined with Bazel publication')
+    max_file_size = getattr(options, 'dist_cache_max_file_size', 0)
+    if type(max_file_size) is not int or not 0 <= max_file_size < 2**64:
+        raise yarg.ArgsValidatingException('--dist-cache-max-file-size must be a nonnegative 64-bit size for Larry')
 
 
 class LarryOptions(yarg.Options):
@@ -118,8 +136,9 @@ class LarryOptions(yarg.Options):
             ('--memory-limit', getattr(params, 'memory_limit', None) is not None),
             ('--bazel-remote-warming', bool(getattr(params, 'bazel_remote_warming', False))),
             ('--bazel-remote-warming-manifest', getattr(params, 'bazel_remote_warming_manifest', None) is not None),
-            ('--bazel-remote-put', not getattr(params, 'bazel_remote_readonly', True)),
         )
         for option, requested in unsupported:
             if requested:
                 raise yarg.ArgsValidatingException(f'{option} is not supported with Larry')
+
+        validate_bazel_publication_selection(self.larry_addr, params)
