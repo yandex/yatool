@@ -153,6 +153,7 @@ def run_style(args) -> int:
     )
     disambiguation_opts = disambiguate.DisambiguationOptions(
         use_ruff=args.use_ruff,
+        use_strictfmt=args.use_strictfmt,
         use_clang_format_yt=args.use_clang_format_yt,
         use_clang_format_15=args.use_clang_format_15,
         use_clang_format_18_vanilla=args.use_clang_format_18_vanilla,

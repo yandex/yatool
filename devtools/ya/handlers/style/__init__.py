@@ -18,6 +18,7 @@ class StyleOptions(devtools.ya.core.yarg.Options):
         self.force = False
         self.validate = False
         self.use_ruff = False
+        self.use_strictfmt = False
         self.use_clang_format_yt = False
         self.use_clang_format_15 = False
         self.use_clang_format_18_vanilla = False
@@ -79,6 +80,12 @@ class StyleOptions(devtools.ya.core.yarg.Options):
                 ['--ruff'],
                 help="Use ruff format, instead of black for python files",
                 hook=devtools.ya.core.yarg.SetConstValueHook('use_ruff', True),
+                group=devtools.ya.core.yarg.ADVANCED_OPT_GROUP,
+            ),
+            devtools.ya.core.yarg.ArgConsumer(
+                ['--strictfmt'],
+                help="Use strictfmt for C and C++ files",
+                hook=devtools.ya.core.yarg.SetConstValueHook('use_strictfmt', True),
                 group=devtools.ya.core.yarg.ADVANCED_OPT_GROUP,
             ),
             devtools.ya.core.yarg.ArgConsumer(

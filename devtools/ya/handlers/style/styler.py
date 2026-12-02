@@ -123,13 +123,10 @@ def _apply_linters_yaml_ignores(
             return set()
     filtered: set[type[Styler]] = set()
     for styler in stylers:
-        if styler in styler_ignores:
-            for pat in styler_ignores[styler]:
-                if fnmatch.fnmatch(target_path, pat):
-                    break
-            else:
-                filtered.add(styler)
-        else:
+        # Keep linters.yaml's clang-format disable-paths-wildcards effective
+        # when a directory is formatted with StrictFmt.
+        ignore_key = ClangFormat if styler is StrictFmt else styler
+        if not any(fnmatch.fnmatch(target_path, pattern) for pattern in styler_ignores.get(ignore_key, ())):
             filtered.add(styler)
     return filtered
 
@@ -366,16 +363,8 @@ class Ruff:
 class ClangFormat:
     kind: tp.ClassVar = StylerKind.CPP
     name: tp.ClassVar = const.CppLinterName.ClangFormat
-    match_suffixes: tp.ClassVar[tuple[tp.LiteralString, ...]] = (
-        ".cpp",
-        ".cc",
-        ".C",
-        ".c",
-        ".cxx",
-        ".h",
-        ".hh",
-        ".hpp",
-        ".H",
+    match_suffixes: tp.ClassVar[tuple[tp.LiteralString, ...]] = tp.cast(
+        tuple[tp.LiteralString, ...], tuple(const.STYLE_CPP_ALL_EXTS)
     )
     match_names: tp.ClassVar[tuple[tp.LiteralString, ...]] = ()
     ignore: tp.ClassVar[tuple[tp.LiteralString, ...]] = ()
@@ -437,6 +426,36 @@ class ClangFormat:
             return expected + "\n\n" + content
 
         return content
+
+
+@_register
+class StrictFmt:
+    kind: tp.ClassVar = StylerKind.CPP
+    name: tp.ClassVar = const.CppLinterName.StrictFmt
+    match_suffixes: tp.ClassVar[tuple[tp.LiteralString, ...]] = tp.cast(
+        tuple[tp.LiteralString, ...], tuple(const.STYLE_CPP_ALL_EXTS)
+    )
+    match_names: tp.ClassVar[tuple[tp.LiteralString, ...]] = ()
+    ignore: tp.ClassVar[tuple[tp.LiteralString, ...]] = ()
+
+    def __init__(self, styler_opts: StylerOptions) -> None:
+        self._tool = yalibrary.tools.tool("strictfmt")
+        self._config_finder = cfg.ConfigFinder(
+            (
+                cfg.AutoincludeConfig.make(self.name),
+                cfg.DefaultConfig(self.name, defaults_file=const.DefaultLinterConfig.Cpp, resource_name=".cpp-format"),
+            )
+        )
+
+    def format(self, path: PurePath, content: str, stdin: bool) -> StylerOutput:
+        config = self._config_finder.lookup_config(path)
+        args = [self._tool, "--no-lint", "--stdin", "--stdin-filename", str(path), "--style", str(config.path)]
+        result = subprocess.run(args, input=content, capture_output=True, text=True)
+        if result.returncode < 0:
+            state_helper.stop()
+        if result.returncode:
+            raise StylingError("error while running strictfmt: " + result.stderr)
+        return StylerOutput(result.stdout, config)
 
 
 @_register

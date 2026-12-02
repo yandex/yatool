@@ -17,6 +17,7 @@ class DisambiguationOptions(tp.NamedTuple):
     use_clang_format_18_vanilla: bool = False
     use_clang_format_user_sessions: bool = False
     autoinclude_files: tuple[str, ...] = const.AUTOINCLUDE_PATHS
+    use_strictfmt: bool = False
 
 
 def _with_config_to_styler_cache[**P, R](func: Callable[tp.Concatenate[ConfigCache, P], R]) -> Callable[P, R]:
@@ -97,17 +98,20 @@ def _black_vs_ruff(
         )
 
 
-def _clang_formats(
-    disambiguation_opts: DisambiguationOptions,
+def _clang_format_vs_strictfmt(
+    opts: DisambiguationOptions,
 ) -> type[styler.Styler]:
-    if disambiguation_opts.use_clang_format_yt:
+    if opts.use_strictfmt:
+        return styler.StrictFmt
+    if opts.use_clang_format_yt:
         return styler.ClangFormatYT
-    elif disambiguation_opts.use_clang_format_15:
+    if opts.use_clang_format_15:
         return styler.ClangFormat15
-    elif disambiguation_opts.use_clang_format_18_vanilla:
+    if opts.use_clang_format_18_vanilla:
         return styler.ClangFormat18Vanilla
-    elif disambiguation_opts.use_clang_format_user_sessions:
+    if opts.use_clang_format_user_sessions:
         return styler.ClangFormat18UserSessions
+
     return styler.ClangFormat
 
 
@@ -126,8 +130,9 @@ def disambiguate_targets(
         styler.ClangFormat15,
         styler.ClangFormat18Vanilla,
         styler.ClangFormat18UserSessions,
+        styler.StrictFmt,
     }:
-        return _clang_formats(disambiguation_opts)
+        return _clang_format_vs_strictfmt(disambiguation_opts)
 
     raise AssertionError(
         f"[{target}] Can't choose between {' and '.join(m.__name__ for m in styler_classes)}. "
