@@ -2165,9 +2165,10 @@ def _enable_imprint_fs_cache(opts):
                 cache_source_path=bg_cache.configure_build_graph_cache_dir(opts),
                 process_arcadia_clash=False,
                 quiet=True,
+                cache_aggregates=getattr(opts, 'cache_fs_aggregate', False),
             )
 
-            imprint.use_change_list(opts.build_graph_cache_cl, quiet=True)
+            imprint.use_change_list(opts.build_graph_cache_cl, quiet=True, trust=opts.build_graph_cache_trust_cl)
             logger.debug("imprint fs cache is enabled")
             YaMonEvent.send('EYaStats::ImprintFSCacheEnabled', True)
         except Exception:

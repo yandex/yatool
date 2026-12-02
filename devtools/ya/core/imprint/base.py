@@ -7,7 +7,7 @@ from six import iteritems
 from multiprocessing import cpu_count
 from multiprocessing.pool import ThreadPool
 
-from library.python.fs import ensure_dir
+from library.python.fs import ensure_dir, replace_file
 import exts.yjson as json
 
 
@@ -235,7 +235,7 @@ class BaseFileCache(BaseCache):
             with open(tmp_file, "w") as f:
                 json.dump(dict(self._store_processor(self._cache)), f, sort_keys=True)
 
-            os.rename(tmp_file, self._cache_path)
+            replace_file(tmp_file, self._cache_path)
 
             self.logger.debug("cache successfully wrote")
         except IOError:

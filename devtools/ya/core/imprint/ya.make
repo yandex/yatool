@@ -5,6 +5,7 @@ PY_SRCS(
     base.py
     change_list.py
     imprint.py
+    path_snapshot.py
 )
 
 PEERDIR(

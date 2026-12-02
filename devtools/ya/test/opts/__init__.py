@@ -2112,6 +2112,8 @@ class TestToolOptions(devtools.ya.core.yarg.Options):
 
 class InterimOptions(devtools.ya.core.yarg.Options):
     Visible = False
+    # Keep the unset option out of serialized graph parameters.
+    cache_fs_aggregate = False
 
     # All this options will be removed when work is done
     def __init__(self):
@@ -2186,6 +2188,13 @@ class InterimOptions(devtools.ya.core.yarg.Options):
                 visible=self.Visible,
             ),
             devtools.ya.core.yarg.ConfigConsumer('cache_fs_write'),
+            devtools.ya.core.yarg.ConfigConsumer('cache_fs_aggregate'),
+            devtools.ya.core.yarg.EnvConsumer(
+                'YA_CACHE_FS_AGGREGATE',
+                hook=devtools.ya.core.yarg.SetValueHook(
+                    'cache_fs_aggregate', devtools.ya.core.yarg.return_true_if_enabled
+                ),
+            ),
             TestArgConsumer(
                 ['--test-failure-code'],
                 help='Exit code when tests fail',
