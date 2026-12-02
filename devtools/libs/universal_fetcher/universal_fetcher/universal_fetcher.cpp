@@ -217,26 +217,30 @@ namespace NUniversalFetcher {
                 };
             }
 
+            attempt.CleanupError.Swap(attempt.Result.CleanupError);
             if (tempDir) {
                 try {
                     RemoveDirWithContents(tempDir->Name());
                 } catch (...) {
-                    attempt.CleanupError = TStringBuilder() << "Failed to remove the temporary fetch directory: " << CurrentExceptionMessage();
-                    if (attempt.Result.Status != EFetchStatus::Cancelled) {
-                        if (cooperative && cancellation.IsCancellationRequested()) {
-                            // A transport can lose its cancellation status if removing
-                            // a partial transfer throws after it observes cancellation.
-                            TStringBuilder cause;
-                            cause << "Fetch has been cancelled";
-                            if (attempt.Result.Error) {
-                                cause << "; " << *attempt.Result.Error;
-                            }
-                            attempt.Result.Status = EFetchStatus::Cancelled;
-                            attempt.Result.Error = TString{cause};
-                        } else {
-                            attempt.Result.Status = EFetchStatus::InternalError;
-                        }
+                    TStringBuilder cleanupError;
+                    if (attempt.CleanupError) {
+                        cleanupError << *attempt.CleanupError << "; ";
                     }
+                    cleanupError << "Failed to remove the temporary fetch directory: " << CurrentExceptionMessage();
+                    attempt.CleanupError = TString{cleanupError};
+                }
+            }
+            if (attempt.CleanupError && attempt.Result.Status != EFetchStatus::Cancelled) {
+                if (cooperative && cancellation.IsCancellationRequested()) {
+                    TStringBuilder cause;
+                    cause << "Fetch has been cancelled";
+                    if (attempt.Result.Error && !attempt.Result.Error->empty()) {
+                        cause << "; " << *attempt.Result.Error;
+                    }
+                    attempt.Result.Status = EFetchStatus::Cancelled;
+                    attempt.Result.Error = TString{cause};
+                } else {
+                    attempt.Result.Status = EFetchStatus::InternalError;
                 }
             }
 

@@ -59,6 +59,7 @@ namespace NUniversalFetcher {
         TResourceInfo ResourceInfo{}; // TODO(trofimenkov): TMaybe<>
         TVector<TTransportRequest> TransportHistory{};
         NJson::TJsonMap Attrs{};
+        TMaybe<TString> CleanupError{};
 
         void ToJson(NJson::TJsonValue&) const;
     };
