@@ -16,6 +16,7 @@ from collections import defaultdict
 
 import devtools.ya.build.build_plan as bp
 import devtools.ya.build.stat.graph_metrics as st
+import devtools.ya.core.error as core_error
 import devtools.ya.test.const as test_const
 import devtools.ya.test.common as test_common
 import devtools.ya.test.result as test_result
@@ -533,5 +534,14 @@ class FailedNodeListener(ResultsListener):
         self._writer = evlog.get_writer(self.NAMESPACE)
 
     def __call__(self, res=None, build_stage=None):
-        if res and res.get('status', 0) != 0:
-            self._writer(self.EVENT, uid=res['uid'], exit_code=res['status'])
+        if not res or (status := res.get('status', 0)) == 0:
+            return
+        if isinstance(status, int):
+            self._writer(self.EVENT, uid=res['uid'], exit_code=status)
+            return
+
+        exit_code = res.get('exit_code')
+        if not exit_code:
+            signal = res.get('signal')
+            exit_code = -signal if signal else core_error.ExitCodes.GENERIC_ERROR
+        self._writer(self.EVENT, uid=res['uid'], exit_code=exit_code, failure_kind=res.get('failure_kind', status))

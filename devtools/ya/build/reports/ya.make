@@ -14,6 +14,7 @@ PEERDIR(
     devtools/ya/build/owners
     devtools/ya/build/reports/reverse_index
     devtools/ya/build/stat
+    devtools/ya/core/error
     devtools/ya/exts
     devtools/ya/test/const
     devtools/ya/test/reports
