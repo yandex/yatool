@@ -379,6 +379,10 @@ class BuildRoot(object):
                         os.environ.get("LANG"),
                     )
 
+    @func.lazy_property
+    def _initial_output_names(self) -> frozenset[str]:
+        return frozenset(output.replace(self.path, '$(BUILD_ROOT)', 1) for output in self._initial_outputs)
+
     @property
     def _executable_outputs(self):
         """Cache executable output paths for subsequent steal() calls."""
@@ -397,12 +401,19 @@ class BuildRoot(object):
                     self._executable_outputs_cache = result
         return self._executable_outputs_cache
 
-    def steal(self, into, dec=True):
+    def steal(self, into: str, dec: bool = True, *, inputs: set[str] | None = None) -> bool:
         if not self._ok:
             return False
 
         try:
-            for x in self._outputs:
+            outputs = self._outputs
+            if inputs is not None and not self._dir_outputs:
+                selected = self._initial_output_names.intersection(inputs)
+                if selected:
+                    selected_outputs = [output.replace('$(BUILD_ROOT)', self.path) for output in selected]
+                    if not any(os.path.islink(output) for output in selected_outputs):
+                        outputs = selected_outputs
+            for x in outputs:
                 if x.endswith(EMPTY_DIR_OUTPUTS_META):
                     # We need to restore empty dirs file structure for dir outputs
                     self.create_empty_dirs(into, x)

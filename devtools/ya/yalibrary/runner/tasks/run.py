@@ -655,10 +655,15 @@ class RunNodeTask(object):
 
             if not cached_by_content_uid:
                 builded_deps_uids = set()
+                inputs = None
+                if self._node.kv and self._node.kv.get('selective_inputs') == 'yes':
+                    inputs = set(self._node.inputs or ())
 
                 for x in deps:
                     if hasattr(x, 'build_root') and x.build_root.ok:
-                        assert x.build_root.steal(root), "Broken build_root.steal for uid {!s}, deps {!s}".format(
+                        assert x.build_root.steal(
+                            root, inputs=inputs
+                        ), "Broken build_root.steal for uid {!s}, deps {!s}".format(
                             self._node.uid, [px.uid if hasattr(px, 'uid') else str(px) for px in deps]
                         )
                         builded_deps_uids.add(x.uid)
