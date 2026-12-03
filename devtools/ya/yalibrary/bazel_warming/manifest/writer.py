@@ -173,9 +173,9 @@ class ManifestWriter:
                 elif node.cacheable and publication is not None and publication.status in put_statuses:
                     put_status = put_statuses[publication.status]
                     files = publication.files
-                    if put_status == 'failed' and not set(node.outputs).issubset(item.path for item in files):
-                        files = ()
-                    node = replace(node, put_status=put_status, written_files=files)
+                    # Manifest v1 requires all declared outputs for every recorded PUT outcome.
+                    if put_status != 'failed' or set(node.outputs).issubset(item.path for item in files):
+                        node = replace(node, put_status=put_status, written_files=files)
                 node.validate(self.max_file_size)
                 updated[uid] = node
             self._nodes = updated

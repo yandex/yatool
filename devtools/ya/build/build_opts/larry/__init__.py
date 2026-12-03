@@ -1,3 +1,4 @@
+import os
 import sys
 
 import app_config
@@ -54,6 +55,7 @@ class LarryOptions(yarg.Options):
     def __init__(self):
         super().__init__()
         self.larry_addr = None
+        self.bazel_warming_repair_root: str | None = None
         self.yt_local_warming_runner = 'classic'
         self.yt_local_warming_report = None
         self.larry_requested_addr = None
@@ -107,6 +109,13 @@ class LarryOptions(yarg.Options):
                 group=groups.LARRY_OPT_GROUP,
                 visible=False,
             ),
+            yarg.ArgConsumer(
+                ['--bazel-warming-repair-root'],
+                help='Export finalized results from a forced local Larry repair build into a fresh private directory.',
+                hook=yarg.SetValueHook('bazel_warming_repair_root'),
+                group=groups.LARRY_OPT_GROUP,
+                visible=yarg.HelpLevel.INTERNAL,
+            ),
             yarg.ConfigConsumer('larry_local_cache'),
             yarg.ConfigConsumer('larry_proactive_update_interval'),
             yarg.ConfigConsumer('larry_betta_addr', hook=yarg.SetValueHook('larry_addr')),
@@ -135,6 +144,19 @@ class LarryOptions(yarg.Options):
                 raise yarg.ArgsValidatingException(f'{option} must be a list of valid environment names')
 
     def postprocess2(self, params: yarg.Options) -> None:
+        root = getattr(params, 'bazel_warming_repair_root', None)
+        if root is not None and (
+            not app_config.in_house
+            or sys.platform != 'linux'
+            or not (self.larry_addr or '').startswith(SYNC_ADDRESS)
+            or not os.path.isabs(root)
+            or not getattr(params, 'clear_build', False)
+            or getattr(params, 'bazel_remote_store', False)
+            or getattr(params, 'yt_store', False)
+        ):
+            raise yarg.ArgsValidatingException(
+                'Bazel repair export requires a private absolute directory and forced Linux Larry sync without remote caches'
+            )
         if self.larry_addr is None:
             return
 
