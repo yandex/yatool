@@ -5,7 +5,6 @@ from collections import deque
 
 import typing as tp
 
-
 TYPE_UNKNOWN = -1
 TYPE_MACRO = 100
 TYPE_MACRO_MODIFIER = 101
@@ -1653,145 +1652,67 @@ class AddinclValue(Value):
 
 
 class Script(Macro):
+    _SINGLE_VALUE_MODIFIERS = frozenset(('CWD', 'STDOUT', 'STDOUT_NOAUTO'))
+    _LIST_MODIFIERS = frozenset(('TOOL', 'IN', 'IN_NOPARSE', 'OUTPUT_INCLUDES', 'OUT', 'OUT_NOAUTO', 'ENV'))
+    _EXTRA_LIST_MODIFIERS = {
+        'RUN_PROGRAM': ('INDUCED_DEPS', 'IN_DEPS'),
+        'RUN_PYTHON3': ('INDUCED_DEPS', 'OUT_GLOBAL'),
+    }
+
     def __init__(self, name):
         super(Script, self).__init__(name)
 
     def _write_macro(self):
-        out = []
-        value_output = []
-        comments = get_comments_blocks(self.children)
-        for comment in comments:
-            out.append('{com}'.format(com=comment))
-
-        for node in self.children:
-            if node.node_type in [TYPE_VALUE, TYPE_COMM_ELEMENT]:
-                value_output.extend(node._write())
-
-        string = '{name}('.format(name=self.name)
-        if not value_output:
-            string += ')'
-            out.append(string)
+        out = get_comments_blocks(self.children)
+        values = [node for node in self.children if node.node_type in (TYPE_VALUE, TYPE_COMM_ELEMENT)]
+        if not values:
+            out.append('{}()'.format(self.name))
             return out
 
-        out.append(string)
-
-        START = 1
-        SCRIPT_PATH = 2
-        SCRIPT_ARGS = 3
-        SCRIPT_ARGS_MOD = 31
-        MOD = 4
-        CWD = 5
-        TOOL = 6
-        IN = 7
-        OUTPUT_INCLUDES = 9
-        OUT = 10
-        STDOUT = 11
-        ENV = 12
-        END = 13
-
+        out.append('{}('.format(self.name))
+        modifiers = self._SINGLE_VALUE_MODIFIERS.union(
+            self._LIST_MODIFIERS, self._EXTRA_LIST_MODIFIERS.get(self.name, ())
+        )
+        START, ARGUMENTS, SINGLE_VALUE, MODIFIER = range(4)
         state = START
-        states = ['CWD', 'TOOL', 'IN', 'OUTPUT_INCLUDES', 'OUT', 'OUT_NOAUTO', 'STDOUT', 'STDOUT_NOAUTO']
-        arg_mode = ''
-        for line in value_output:
-            while True:
-                if state == START:
-                    state = SCRIPT_PATH
-                elif state == SCRIPT_PATH:
-                    state = SCRIPT_ARGS
-                    out.append('    ' + line)
-                    break
-                elif state == SCRIPT_ARGS:
-                    if line == '-' and len(line) < 3:
-                        state = SCRIPT_ARGS_MOD
-                    elif line in states:
-                        state = MOD
-                    else:
-                        string = ' ' + arg_mode + line
-                        if len(out[-1]) + len(string) > MAX_OUTPUT_STRING_LEN:
-                            out.append('       ')
-                        out[-1] += string
-                        arg_mode = ''
-                        break
-                elif state == SCRIPT_ARGS_MOD:
-                    arg_mode = line + ' '
-                    state = SCRIPT_ARGS
-                    break
-                elif state == MOD:
-                    if line == 'CWD':
-                        state = CWD
-                    elif line == 'TOOL':
-                        state = TOOL
-                    elif line == 'IN':
-                        state = IN
-                    elif line == 'OUTPUT_INCLUDES':
-                        state = OUTPUT_INCLUDES
-                    elif line in ['OUT', 'OUT_NOAUTO']:
-                        state = OUT
-                    elif line in ['STDOUT', 'STDOUT_NOAUTO']:
-                        state = STDOUT
-                    elif line.startswith('#'):
-                        pass
-                    elif line == 'ENV':
-                        state = ENV
-                        pass
-                    else:
-                        state = END
-                        break
-                    out.append('    ' + line)
-                    break
-                elif state == CWD:
-                    out[-1] += ' ' + line
-                    state = MOD
-                    break
-                elif state == TOOL:
-                    if line in states:
-                        state = MOD
-                    else:
-                        string = ' ' + line
-                        if len(out[-1]) + len(string) > MAX_OUTPUT_STRING_LEN:
-                            out.append('       ')
-                        out[-1] += string
-                        break
-                elif state == IN:
-                    if line in states:
-                        state = MOD
-                    else:
-                        string = ' ' + line
-                        if len(out[-1]) + len(string) > MAX_OUTPUT_STRING_LEN:
-                            out.append('       ')
-                        out[-1] += string
-                        break
-                elif state == OUTPUT_INCLUDES:
-                    if line in states:
-                        state = MOD
-                    else:
-                        string = ' ' + line
-                        if len(out[-1]) + len(string) > MAX_OUTPUT_STRING_LEN:
-                            out.append('       ')
-                        out[-1] += string
-                        break
-                elif state == OUT:
-                    if line in states:
-                        state = MOD
-                    else:
-                        string = ' ' + line
-                        if len(out[-1]) + len(string) > MAX_OUTPUT_STRING_LEN:
-                            out.append('       ')
-                        out[-1] += string
-                        break
-                elif state == STDOUT:
-                    out[-1] += ' ' + line
-                    state = MOD
-                    break
-                elif state == ENV:
-                    out[-1] += ' ' + line
-                    state = MOD
-                    break
-                elif state == END:
-                    raise Exception("something gone wrong with serialization")
+        after_comment = False
+        for node in values:
+            if node.node_type == TYPE_COMM_ELEMENT:
+                indent = '    ' if state in (START, MODIFIER) else '        '
+                lines = node._write()
+                if lines:
+                    out.extend(indent + line for line in lines)
+                    after_comment = True
+                continue
+
+            # Use the parsed token for dispatch; the comment belongs only to the rendered line.
+            token = node.name
+            comments = []
+            for child in node.children:
+                if child.node_type == TYPE_COMMENT:
+                    comments.extend(child._write())
+            comment = ' '.join(comments)
+            text = '{} {}'.format(token, comment) if comment else token
+
+            if state == START:
+                out.append('    ' + text)
+                state = ARGUMENTS
+            elif state != SINGLE_VALUE and token in modifiers:
+                out.append('    ' + text)
+                state = SINGLE_VALUE if token in self._SINGLE_VALUE_MODIFIERS else ARGUMENTS
+            elif state == MODIFIER:
+                raise Exception("something gone wrong with serialization")
+            else:
+                wrap = state != SINGLE_VALUE and len(out[-1]) + len(text) + 1 > MAX_OUTPUT_STRING_LEN
+                if after_comment or wrap:
+                    out.append('        ' + text)
+                else:
+                    out[-1] += ' ' + text
+                if state == SINGLE_VALUE:
+                    state = MODIFIER
+            after_comment = bool(comment)
 
         out.append(')')
-
         return out
 
 
