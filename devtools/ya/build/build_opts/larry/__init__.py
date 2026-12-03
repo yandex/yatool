@@ -134,11 +134,18 @@ class LarryOptions(yarg.Options):
             # explicit zero/default values; automatic LTO defaults are not requests.
             ('--link-threads', bool(getattr(params, '_link_threads_counter', 0))),
             ('--memory-limit', getattr(params, 'memory_limit', None) is not None),
-            ('--bazel-remote-warming', bool(getattr(params, 'bazel_remote_warming', False))),
             ('--bazel-remote-warming-manifest', getattr(params, 'bazel_remote_warming_manifest', None) is not None),
         )
         for option, requested in unsupported:
             if requested:
                 raise yarg.ArgsValidatingException(f'{option} is not supported with Larry')
+
+        if getattr(params, 'bazel_remote_warming', False) and any(
+            getattr(params, name, False)
+            for name in ('run_tagged_tests_on_sandbox', 'frepkage_target_uid', 'force_create_frepkage')
+        ):
+            raise yarg.ArgsValidatingException(
+                'Larry Bazel warming cannot dispatch tests to Sandbox or prepare test packages'
+            )
 
         validate_bazel_publication_selection(self.larry_addr, params)

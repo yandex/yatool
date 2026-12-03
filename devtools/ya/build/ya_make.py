@@ -471,7 +471,6 @@ class CacheFactory:
             'use_distbuild',
             'yt_replace_result',
             'dist_cache_evict_cached',
-            'bazel_remote_warming',
             'bazel_remote_warming_manifest',
             'yt_local_max_nodes_per_core',
             'stat_only_report_file',
@@ -890,10 +889,19 @@ def select_bazel_warming_results(graph, opts, dist_cache, writer=None):
     from yalibrary.bazel_warming.manifest import Node, relative_output
 
     original_results = set(graph['result'])
+    if getattr(opts, 'larry_addr', None) is not None:
+        from yalibrary.store.bazel_store import bazel_store
+
+        def fits(node: tp.Mapping[str, tp.Any]) -> bool:
+            return bazel_store.fits_output_layout(node['outputs'], (node.get('kv') or {}).get('p'))
+
+    else:
+        fits = None if dist_cache is None else dist_cache.fits
+
     nodes = []
-    if dist_cache is not None:
+    if fits is not None:
         for node in graph['graph']:
-            if dist_cache.fits(node) and is_dist_cache_suitable(node, original_results, opts):
+            if fits(node) and is_dist_cache_suitable(node, original_results, opts):
                 nodes.append(
                     Node(
                         uid=node['uid'],
@@ -1199,6 +1207,7 @@ class Context:
 
         self._cache_factory = CacheFactory(opts)
         self.warming_manifest = self._cache_factory.warming_manifest
+        self.larry_delivery_uids: set[str] | None = None
         self._full_graph = None
 
         self.opts = opts
@@ -1334,6 +1343,8 @@ class Context:
         if opts.bazel_remote_warming:
             # Каждый выбранный модуль должен пройти восстановление, даже если
             # его потребитель уже есть в кеше. HEAD AC не подтверждает его CAS.
+            if getattr(opts, 'larry_addr', None) is not None:
+                self.larry_delivery_uids = set(self.graph['result'])
             self.graph['result'] = warming_results
             self.graph = lg.strip_graph(self.graph)
             results = set(self.graph['result'])

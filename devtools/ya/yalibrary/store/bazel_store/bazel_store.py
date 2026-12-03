@@ -1,5 +1,5 @@
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import json
 import json.decoder as json_decoder
 import logging
@@ -36,6 +36,18 @@ DEFAULT_TIMEOUT = 30
 EXCLUDED_P = frozenset(['UN', 'PK', 'GO', 'ld', 'SB', 'CP', 'DL'])
 
 logger = logging.getLogger(__name__)
+
+
+def fits_output_layout(outputs: Sequence[str], producer_kind: str | None) -> bool:
+    """Check graph eligibility without constructing or querying a store."""
+    if not outputs or producer_kind in EXCLUDED_P:
+        return False
+
+    for output in outputs:
+        for path in 'library/cpp/svnversion', 'library/cpp/build_info':
+            if output.startswith('$(BUILD_ROOT)/' + path):
+                return False
+    return not all(output.endswith('.tar') for output in outputs)
 
 
 def always_false(x, y):
@@ -609,23 +621,9 @@ class BazelStore(DistStore):
             outputs = node.outputs
             kv = node.kv or {}
 
-        if not len(outputs):
+        if not len(outputs) or (self._fits_filter and not self._fits_filter(node)):
             return False
-
-        if self._fits_filter and not self._fits_filter(node):
-            return False
-
-        p = kv.get('p')
-        if p in EXCLUDED_P:
-            return False
-
-        for o in outputs:
-            for p in 'library/cpp/svnversion', 'library/cpp/build_info':
-                if o.startswith('$(BUILD_ROOT)/' + p):
-                    return False
-        if all(o.endswith('.tar') for o in outputs):
-            return False
-        return True
+        return fits_output_layout(outputs, kv.get('p'))
 
     def _do_has(self, uid):
         if self._disabled:
