@@ -264,6 +264,11 @@ namespace NYa::NGraph {
             return Index_ != TInternStringStorage::EmptyStringIndex;
         }
 
+        // Unique for the lifetime of the intern storage contents.
+        TInternStringStorage::TIndex Index() const noexcept {
+            return Index_;
+        }
+
         inline TStringBuf Get() const {
             return TInternStringStorage::Instance().GetValue(Index_);
         }

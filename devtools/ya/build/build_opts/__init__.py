@@ -1812,10 +1812,17 @@ class YMakeModeOptions(Options):
         self.ymake_parallel_rendering = False
         self.ymake_internal_servermode = False
         self.ymake_use_subinterpreters = False
+        self.native_graph_view = False
 
     @staticmethod
     def consumer():
         return [
+            ConfigConsumer('native_graph_view'),
+            EnvConsumer(
+                'YA_NATIVE_GRAPH_VIEW',
+                help='Use lazy native graph nodes in the Python build planner',
+                hook=SetValueHook('native_graph_view', return_true_if_enabled),
+            ),
             ArgConsumer(
                 ['--ymake-tool-servermode'],
                 help='Pass targets to tool ymake via evlog',

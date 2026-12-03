@@ -9,7 +9,7 @@ import library.python.compress as lpc
 
 
 class UCompressor(object):
-    def __init__(self, filename, codec, mode=None):
+    def __init__(self, filename, codec, mode=None, threads=1):
         rd, wd = os.pipe()
         self.uc_stream = os.fdopen(rd, 'rb')
 
@@ -20,7 +20,7 @@ class UCompressor(object):
 
         logging.getLogger('compress').setLevel(logging.ERROR)
         self.uc_thread = threading.Thread(
-            target=lpc.compress, args=(None, filename), kwargs={'codec': codec, 'fopen': _open}
+            target=lpc.compress, args=(None, filename), kwargs={'codec': codec, 'fopen': _open, 'threads': threads}
         )
         self.uc_thread.daemon = True
         self.uc_thread_started = False
@@ -59,10 +59,12 @@ class UCompressor(object):
         self.stop()
 
 
-def ucopen(filename, mode=None):
+def ucopen(filename, mode=None, threads=1):
     # Default result file-object mode is 'wb' for compressed and 'w' for raw file.
     # Though it makes Python 3 usage inconsistent, it is made to preserve compatibility.
-    return UCompressor(filename, 'zstd_1', mode or 'wb') if filename.endswith('.uc') else open(filename, mode or 'w')
+    if filename.endswith('.uc'):
+        return UCompressor(filename, 'zstd_1', mode or 'wb', threads=threads)
+    return open(filename, mode or 'w')
 
 
 class ZLibCompressor(object):

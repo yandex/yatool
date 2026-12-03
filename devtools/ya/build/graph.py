@@ -142,18 +142,7 @@ class _OptimizableGraph(dict):
         reduce_graph_resources_stage = stager.start('reduce_graph_resources')
         try:
             resources = self['conf']['resources']
-            commands = set()
-            for item in self.get('graph', []):
-                item_env = item.get('env', {})
-                if item_env:
-                    commands.update(item_env.values())
-
-                for cmd in item.get('cmds', []):
-                    commands.update(cmd.get('cmd_args', []))
-                    cmd_env = cmd.get('env', {})
-
-                    if cmd_env:
-                        commands.update(cmd_env.values())
+            commands = ccgraph.collect_resource_commands(self.get('graph', []))
 
             if resources:
                 filtered_resources = self.filter_graph_resources(resources, commands)
@@ -334,7 +323,10 @@ def strip_graph(
     graph: graph_descr.DictGraph, result: tp.Sequence[graph_descr.GraphNodeUid] | None = None
 ) -> graph_descr.DictGraph:
     result = result or graph['result']
-    nodes = _strip_unused_nodes(graph['graph'], result)
+    original_nodes = graph['graph']
+    nodes = _strip_unused_nodes(original_nodes, result)
+    if isinstance(original_nodes, ccgraph.NodeListView):
+        nodes = original_nodes.with_nodes(nodes)
 
     conf = graph.get('conf', {}).copy()
     conf['resources'] = _filter_duplicate_resources(conf.get('resources', []))
@@ -346,19 +338,20 @@ def _strip_unused_nodes(
     graph_nodes: list[graph_descr.GraphNode], result: tp.Sequence[graph_descr.GraphNodeUid]
 ) -> list[graph_descr.GraphNode]:
     by_uid = {n['uid']: n for n in graph_nodes}
+    result_nodes: list[graph_descr.GraphNode] = []
 
     def visit(uid):
-        if uid in by_uid:
-            node = by_uid.pop(uid)
-            yield node
-            for dep in node['deps']:
-                yield from visit(dep)
-
-    result_nodes: list[graph_descr.GraphNode] = []
-    for uid in result:
-        for node in visit(uid):
+        node = by_uid.pop(uid, None)
+        if node is not None:
             result_nodes.append(node)
+            for dep in node['deps']:
+                visit(dep)
 
+    for uid in result:
+        visit(uid)
+
+    # Break the recursive closure so the graph does not wait for cyclic GC.
+    del visit
     logger.debug('stripped %d, left %d nodes', len(graph_nodes) - len(result_nodes), len(result_nodes))
 
     return result_nodes
@@ -613,10 +606,11 @@ def _add_requirements(node, reqs):
         return False
     if 'requirements' not in node:
         node['requirements'] = {}
+    requirements = node['requirements']
     modified = False
-    for req in reqs:
-        if req not in node['requirements']:
-            node['requirements'][req] = reqs[req]
+    for req, value in reqs.items():
+        if req not in requirements:
+            requirements[req] = value
             modified = True
     return modified
 
@@ -629,7 +623,8 @@ def _inject_default_requirements(graph, tests, reqs):
             old_to_new_uids[node['uid']] = hashing.md5_value(str([sorted(node['requirements'].items()), node['uid']]))
 
     logger.debug('Updated requirements for %d nodes', len(old_to_new_uids))
-    _substitute_uids(graph, tests, old_to_new_uids)
+    if old_to_new_uids:
+        _substitute_uids(graph, tests, old_to_new_uids)
 
 
 def _propagate_cache_false_from_kv(graph):
@@ -1979,6 +1974,7 @@ def _build_graph_and_tests(
     any_tests = any([_should_run_tests(opts, tc) for tc in target_tcs])
 
     # Note: run merge_target_graphs() in parallel (in different threads) is unsafe because graph_tools is shared between target graphs.
+    use_native_view = getattr(opts, 'native_graph_view', False)
     merged_target_graphs: list[_MergeTargetGraphResult] = []
     for num, target_graph in enumerate(graph_handles, start=1):
         try:
@@ -1990,6 +1986,7 @@ def _build_graph_and_tests(
                 graph_tools,
                 target_graph,
                 num,
+                use_native_view=use_native_view,
             )
         except RuntimeError as e:
             raise GraphMergeError(e)
@@ -2145,9 +2142,11 @@ def _build_graph_and_tests(
                 node["deps"] = [uid_map.get(d, d) for d in node["deps"]]
             graph["result"] = [uid_map.get(r, r) for r in graph["result"]]
 
+    if use_native_view:
+        graph['graph'] = ccgraph.NodeListView(graph['graph'], threads=opts.ya_threads)
+
     with stager.scope('clean-intern-string-storage'):
-        # After this point all ccgraphs become useless (all python graphs remain good).
-        # Expected that all ccgraph are destroyed long before.
+        # A graph view can still need the native string pool during export.
         ccgraph.clean_intern_string_storage()
 
     build_graph_and_tests_stage.finish()
@@ -2716,6 +2715,8 @@ def _merge_target_graphs(
     graph_tools,
     target_graph: _TargetGraphsResult,
     graph_handles_num: int,
+    *,
+    use_native_view: bool,
 ) -> _MergeTargetGraphResult:
     # merge target graphs for single target platform: tools + pic + no_pic
 
@@ -2770,8 +2771,7 @@ def _merge_target_graphs(
             graph.add_sandboxing_mark()
 
         with stager.scope('get-graph-{}'.format(graph_handles_num)):
-            # Get graph's python representation
-            graph_dict = graph.get()
+            graph_dict = graph.view() if use_native_view else graph.get()
 
         return _MergeTargetGraphResult(graph_dict, test_bundle, make_files)
 
@@ -3107,11 +3107,13 @@ LITE_GRAPH_NODE_KEYS = (
 def build_lite_graph(graph):
     lite_graph = {'inputs': graph.get('inputs', {}), 'result': graph['result'], 'graph': [], 'conf': graph['conf']}
 
+    missing = object()
     for node in graph['graph']:
         lite_node = {}
         for key in LITE_GRAPH_NODE_KEYS:
-            if key in node:
-                lite_node[key] = node[key]
+            value = node.get(key, missing)
+            if value is not missing:
+                lite_node[key] = value
         lite_graph['graph'].append(lite_node)
 
     return lite_graph

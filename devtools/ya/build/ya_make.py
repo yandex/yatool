@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import typing as tp  # noqa
+from collections.abc import Mapping
 from devtools.ya.test import const
 
 import six
@@ -20,7 +21,7 @@ import devtools.ya.build.build_plan as bp
 import devtools.ya.build.build_result as br
 import devtools.ya.build.gen_plan as gp
 import devtools.ya.build.graph as lg
-from devtools.ya.build import configuration, yt_local_warming
+from devtools.ya.build import ccgraph, configuration, yt_local_warming
 import devtools.ya.build.owners as ow
 import devtools.ya.build.reports.autocheck_report as ar
 import devtools.ya.build.reports.results_listener as pr
@@ -668,7 +669,7 @@ class CacheFactory:
 
     def _get_fits_filter(self):
         def fits_filter(node):
-            if not isinstance(node, (dict, sjson.CompactMap)):
+            if not isinstance(node, (Mapping, sjson.CompactMap)):
                 node = node.args
             return is_dist_cache_suitable(node, None, self._opts)
 
@@ -1529,7 +1530,10 @@ class Context:
                 self._full_graph = disk_graph
             else:
                 self._full_graph = self.graph
-                self.graph = lg.build_lite_graph(self.graph)
+                # Saving a context uses the full graph. The projection feeds
+                # execution and command inspection.
+                if getattr(opts, 'save_context_to', None) is None or opts.show_command:
+                    self.graph = lg.build_lite_graph(self.graph)
 
         self._dump_graph_diagnostics()
         self.node_index = GraphNodeIndex(self.graph['graph'])
@@ -1540,7 +1544,11 @@ class Context:
 
             for flt in self.opts.show_command:
                 for node, full_match in lg.filter_nodes_by_output(self.graph, flt, warn=True):
-                    print(json.dumps(node, sort_keys=True, indent=4, separators=(',', ': ')))
+                    print(
+                        json.dumps(
+                            node, sort_keys=True, indent=4, separators=(',', ': '), default=ccgraph.graph_json_default
+                        )
+                    )
             timer.show_step("show_command finished")
 
         self._dump_graph_if_needed()
@@ -1691,11 +1699,14 @@ class Context:
                         return dict(value.items())
                     if isinstance(value, sjson.CompactList):
                         return list(value)
-                    return str(value)
+                    return ccgraph.graph_json_default(value)
 
+                graph = self.graph
+                if graph is not None and getattr(self, '_full_graph', None) is graph:
+                    graph = lg.build_lite_graph(graph)
                 diag.save(
                     'ya-make-full-graph',
-                    graph=std_json.dumps(self.graph, sort_keys=True, indent=4, default=json_default),
+                    graph=std_json.dumps(graph, sort_keys=True, indent=4, default=json_default),
                 )
                 self._timer.show_step("full graph is dumped")
 
@@ -1703,12 +1714,17 @@ class Context:
         if not self.opts.dump_graph:
             return
 
+        options = dict(sort_keys=True, indent=4, default=str)
+        if getattr(self.opts, 'native_graph_view', False):
+            # exts.yjson forwards default only through its standard encoder.
+            options.update(cls=json.JSONEncoder, default=ccgraph.graph_json_default)
+
         if self.opts.dump_graph_file:
             graph_path = self.opts.dump_graph_file
             if not self.opts.dump_graph_ignore_savefail:
                 # Keep the existing open() contract, including links, devices and file metadata.
                 with open(graph_path, 'w') as gf:
-                    json.dump(self.full_graph, gf, sort_keys=True, indent=4, default=str)
+                    json.dump(self.full_graph, gf, **options)
             else:
                 try:
                     # Optional dumps use atomic publication only for ordinary, unaliased files.
@@ -1718,7 +1734,7 @@ class Context:
                     ) as graph_dir:
                         temp_path = os.path.join(graph_dir, 'graph.json')
                         with open(temp_path, 'w') as gf:
-                            json.dump(self.full_graph, gf, sort_keys=True, indent=4, default=str)
+                            json.dump(self.full_graph, gf, **options)
                         # Another writer may have published a new destination while we serialized.
                         graph_mode = _optional_graph_dump_mode(graph_path)
                         if graph_mode is not None:
@@ -1728,7 +1744,7 @@ class Context:
                     logger.warning('Optional build graph dump failed: %s: %s', graph_path, error)
         else:
             stdout = self.opts.stdout or sys.stdout
-            json.dump(self.full_graph, stdout, sort_keys=True, indent=4, default=str)
+            json.dump(self.full_graph, stdout, **options)
             stdout.flush()
 
         self._timer.show_step("dump_graph finished")

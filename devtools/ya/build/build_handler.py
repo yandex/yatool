@@ -234,7 +234,7 @@ def _do_ya_make(params, app_ctx):
 
 def _can_export_graph(opts):
     if not (
-        (getattr(opts, 'regular_native_graph', False) or getattr(opts, 'full_ymake_configure', False))
+        getattr(opts, 'full_ymake_configure', False)
         and opts.use_distbuild
         and opts.build_threads == 0
         and opts.save_context_to
@@ -336,14 +336,16 @@ def _do_ya_make_impl(params, app_ctx, resources):
         context_json = context.save()
         graph_to_save = context_json.pop('graph')
 
-        with ucopen(params.save_context_to, mode="wb") as context_file:
+        # UC uses 16 MiB blocks. Limit the number of blocks waiting for compression.
+        compression_threads = max(1, min(params.ya_threads or 1, 3))
+        with ucopen(params.save_context_to, mode="wb", threads=compression_threads) as context_file:
             sjson.dump(context_json, context_file)
 
         if graph_to_save is None and graph_output is not None:
             with open(graph_output, 'rb') as source, open(params.save_graph_to, 'wb') as destination:
                 shutil.copyfileobj(source, destination, length=1024 * 1024)
         else:
-            with ucopen(params.save_graph_to, mode="wb") as graph_file:
+            with ucopen(params.save_graph_to, mode="wb", threads=compression_threads) as graph_file:
                 sjson.dump(graph_to_save, graph_file)
 
         stager.finish('save_context')
