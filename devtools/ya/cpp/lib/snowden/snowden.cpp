@@ -22,9 +22,7 @@
     #include <unistd.h>
 #elif defined(_win_)
     #include <algorithm>
-    #include <cerrno>
     #include <memory>
-    #include <process.h>
     #include <string>
 
     #include <util/charset/wide.h>
@@ -190,19 +188,11 @@ namespace NYa::NSnowden {
         void SpawnDetached(const TString& executable, const TList<TString>& args, const TString& entryPoint) {
             const std::wstring wideExecutable = GetWindowsExecutablePath(executable);
 
-            TVector<std::wstring> argvStorage;
-            argvStorage.reserve(args.size() + 1);
-            argvStorage.push_back(NPrivate::QuoteWindowsArgument(wideExecutable));
+            std::wstring commandLine = NPrivate::QuoteWindowsArgument(wideExecutable);
             for (const auto& arg : args) {
-                argvStorage.push_back(ToSpawnArgument(arg));
+                commandLine.push_back(L' ');
+                commandLine.append(ToSpawnArgument(arg));
             }
-
-            TVector<const wchar_t*> argv;
-            argv.reserve(argvStorage.size() + 1);
-            for (const auto& arg : argvStorage) {
-                argv.push_back(arg.c_str());
-            }
-            argv.push_back(nullptr);
 
             // NYa::Environ() contains Windows MBCS strings. Read the native Unicode block
             // directly so non-ASCII paths are not interpreted as UTF-8.
@@ -228,17 +218,34 @@ namespace NYa::NSnowden {
                 ) == CSTR_LESS_THAN;
             });
 
-            TVector<const wchar_t*> envp;
-            envp.reserve(envStorage.size() + 1);
+            std::wstring environmentBlock;
             for (const auto& var : envStorage) {
-                envp.push_back(var.c_str());
+                environmentBlock.append(var);
+                environmentBlock.push_back(L'\0');
             }
-            envp.push_back(nullptr);
+            environmentBlock.push_back(L'\0');
 
-            errno = 0;
-            if (_wspawnve(_P_DETACH, wideExecutable.c_str(), argv.data(), envp.data()) == -1) {
-                ythrow TSystemError(errno) << "Cannot start detached Snowden process";
+            // Calling _wspawnve(_P_DETACH, ...) would be simpler, but its CRT environment
+            // builder has a bug: it reads past the environment block if there are no
+            // hidden drive entries (such as =C:).
+            STARTUPINFOW startupInfo{};
+            startupInfo.cb = sizeof(startupInfo);
+            PROCESS_INFORMATION processInfo{};
+            if (!CreateProcessW(
+                    wideExecutable.c_str(),
+                    commandLine.data(),
+                    nullptr,
+                    nullptr,
+                    FALSE,
+                    DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT,
+                    environmentBlock.data(),
+                    nullptr,
+                    &startupInfo,
+                    &processInfo)) {
+                ythrow TSystemError() << "Cannot start detached Snowden process";
             }
+            CloseHandle(processInfo.hThread);
+            CloseHandle(processInfo.hProcess);
         }
 #endif
     } // namespace
