@@ -169,13 +169,21 @@ def validate_local_runner(address, params):
         # explicit zero/default values; automatic LTO defaults are not requests.
         ('--link-threads', bool(getattr(params, '_link_threads_counter', 0))),
         ('--memory-limit', getattr(params, 'memory_limit', None) is not None),
-        ('--bazel-remote-warming-manifest', getattr(params, 'bazel_remote_warming_manifest', None) is not None),
     )
     for option, requested in unsupported:
         if requested:
             raise yarg.ArgsValidatingException(f'{option} is not supported with Larry')
 
-    if getattr(params, 'bazel_remote_warming', False) and any(
+    manifest_requested = getattr(params, 'bazel_remote_warming_manifest', None) is not None
+    if manifest_requested:
+        if sys.platform != 'linux' or not address.startswith(SYNC_ADDRESS):
+            raise yarg.ArgsValidatingException('A Bazel warming manifest with Larry requires Linux sync')
+        if getattr(params, 'yt_local_warming_runner', 'classic') != 'classic':
+            raise yarg.ArgsValidatingException('A Bazel warming manifest requires the explicit Larry runner')
+        if getattr(params, 'bazel_remote_warming_persistence_config', None) is not None:
+            raise yarg.ArgsValidatingException('Inline Bazel warming persistence is not supported with Larry')
+
+    if (manifest_requested or getattr(params, 'bazel_remote_warming', False)) and any(
         getattr(params, name, False)
         for name in ('run_tagged_tests_on_sandbox', 'frepkage_target_uid', 'force_create_frepkage')
     ):

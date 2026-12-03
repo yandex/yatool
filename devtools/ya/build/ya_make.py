@@ -462,6 +462,7 @@ class CacheFactory:
                 opts.bazel_remote_warming_manifest,
                 opts.bazel_remote_warming_run_id,
                 opts.dist_cache_max_file_size,
+                require_larry_observations=getattr(opts, 'larry_addr', None) is not None,
             )
 
     def start_dist_cache(self) -> tp.Callable | None:
@@ -472,7 +473,6 @@ class CacheFactory:
             'use_distbuild',
             'yt_replace_result',
             'dist_cache_evict_cached',
-            'bazel_remote_warming_manifest',
             'yt_local_max_nodes_per_core',
             'stat_only_report_file',
         )
@@ -2246,6 +2246,9 @@ class YaMake:
                 self.exit_code = 0
             else:
                 if self.ctx.graph and len(self.ctx.graph['graph']) == 0:
+                    warming_manifest = getattr(self.ctx, 'warming_manifest', None)
+                    if warming_manifest is not None and getattr(self.opts, 'larry_addr', None) is not None:
+                        warming_manifest.record_empty_larry_graph()
                     (
                         res,
                         err,

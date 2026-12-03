@@ -149,7 +149,9 @@ class Node:
         if self.put_status == 'not_attempted':
             if self.written_files:
                 raise ManifestError('Для not_attempted не должно быть written_files.')
-        elif not self.cacheable or not set(self.outputs).issubset(paths):
+        elif not self.cacheable:
+            raise ManifestError('Итог PUT допускается только для кешируемого узла.')
+        elif (self.put_status != 'failed' or self.written_files) and not set(self.outputs).issubset(paths):
             raise ManifestError('Итог PUT должен содержать все выходы cacheable-узла.')
         if self.put_status == 'skipped_size':
             if not max_file_size or not any(item.size > max_file_size for item in self.written_files):

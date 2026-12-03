@@ -53,7 +53,7 @@ def write_manifest(path, manifest):
 
 
 class ManifestWriter:
-    def __init__(self, path, run_id, max_file_size=0):
+    def __init__(self, path, run_id, max_file_size=0, *, require_larry_observations: bool = False):
         """Сразу заменить старый результат незавершённым документом нового запуска."""
         self.path = Path(path).absolute()
         self.run_id = run_id
@@ -61,6 +61,8 @@ class ManifestWriter:
         self._lock = threading.Lock()
         self._nodes = {}
         self._selected = False
+        self._require_larry_observations = require_larry_observations
+        self._larry_unbuilt: dict[str, str] | None = None
         self._finished = False
         self._error = None
         write_manifest(self.path, self._snapshot())
@@ -138,6 +140,53 @@ class ManifestWriter:
         with self._lock:
             return self._nodes.get(uid)
 
+    def apply_larry_journal(self, path: Path, dispatched_uids: set[str]) -> None:
+        """Add validated observations while retaining the original warming selection."""
+        from yalibrary.bazel_warming.manifest import larry_journal
+
+        with self._lock:
+            if (
+                not self._selected
+                or self._finished
+                or self._larry_unbuilt is not None
+                or not self._require_larry_observations
+            ):
+                raise ManifestError('The Larry journal does not belong to an active warming plan.')
+            observations = larry_journal.read_larry_warming_journal(
+                path=path, dispatched_uids=dispatched_uids, selected_uids=self._nodes.keys()
+            )
+            put_statuses = {
+                'published': 'ok',
+                'skipped_size': 'skipped_size',
+                'failed': 'failed',
+                'cancelled': 'failed',
+            }
+            updated = {}
+            unbuilt = {}
+            for uid, node in self._nodes.items():
+                status = observations.nodes.get(uid)
+                publication = observations.publications.get(uid)
+                if status not in ('executed', 'restored'):
+                    unbuilt[uid] = (
+                        'Сборочный узел завершился с ошибкой.' if status == 'failed' else 'Узел не был собран.'
+                    )
+                elif node.cacheable and publication is not None and publication.status in put_statuses:
+                    put_status = put_statuses[publication.status]
+                    files = publication.files
+                    if put_status == 'failed' and not set(node.outputs).issubset(item.path for item in files):
+                        files = ()
+                    node = replace(node, put_status=put_status, written_files=files)
+                node.validate(self.max_file_size)
+                updated[uid] = node
+            self._nodes = updated
+            self._larry_unbuilt = unbuilt
+
+    def record_empty_larry_graph(self) -> None:
+        """Confirm the runner was skipped because the prepared graph has no nodes."""
+        with self._lock:
+            if self._require_larry_observations and self._selected and not self._nodes and not self._finished:
+                self._larry_unbuilt = {}
+
     def checkpoint(self):
         """Сохранить весь выбранный план и накопленные итоги PUT без завершения запуска."""
         with self._lock:
@@ -152,5 +201,11 @@ class ManifestWriter:
                 raise ManifestError('Нельзя завершить незафиксированный или уже завершённый manifest.')
             if self._error is not None:
                 raise ManifestError('Не удалось сохранить план или один из итогов PUT.') from self._error
+            if self._require_larry_observations and self._larry_unbuilt is None:
+                # The tasklet requires a complete manifest independently of the build result.
+                return
+            if build_exit_code and self._larry_unbuilt:
+                for uid, reason in self._larry_unbuilt.items():
+                    self._nodes[uid] = replace(self._nodes[uid], build_error=reason)
             write_manifest(self.path, self._snapshot(complete=True, build_exit_code=build_exit_code))
             self._finished = True
