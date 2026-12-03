@@ -596,16 +596,33 @@ def parse_args(args=None):
 
 class StdErrWatcher(object):
     def open(self, command, process, out_file, err_file):
-        self._err_read_file = open(err_file.name)
+        self._err_read_file = open(err_file.name, 'rb')
+        self._line_buffer = b''
 
     def close(self):
-        self._err_read_file.close()
+        try:
+            self._read(final=True)
+        finally:
+            self._err_read_file.close()
 
     def __call__(self, *args, **kwargs):
-        text = self._err_read_file.read()
-        if text:
-            for line in text.splitlines():
-                sys.stderr.write("##{}\n".format(line))
+        self._read()
+
+    def _read(self, *, final: bool = False) -> None:
+        data = self._err_read_file.read()
+        if not data and not final:
+            return
+
+        lines = (self._line_buffer + data).splitlines(keepends=True)
+        self._line_buffer = b''
+        # A trailing CR may be the first byte of a CRLF split across reads.
+        if lines and not final and not lines[-1].endswith(b'\n'):
+            self._line_buffer = lines.pop()
+
+        for line in lines:
+            text = line.rstrip(b'\r\n').decode('utf-8', errors='replace')
+            sys.stderr.write(f"##{text}\n")
+        if lines:
             sys.stderr.flush()
 
 
