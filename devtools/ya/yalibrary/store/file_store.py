@@ -1,6 +1,8 @@
 import errno
 import logging
 import os
+import shutil
+import tempfile
 
 from exts import fs
 from exts import hashing
@@ -163,6 +165,7 @@ class Store(object):
 class FileStore(object):
     def __init__(self, store_path):
         self._store_path = store_path
+        self._tray_path = os.path.join(store_path, 'tray')
 
     def __find_path(self, uid):
         return os.path.join(self._store_path, uid[0], uid[1], uid)
@@ -182,6 +185,31 @@ class FileStore(object):
 
         return in_store_path
 
+    def clear_tray(self) -> None:
+        # The caller holds the build cache lock and has no active writers.
+        fs.remove_tree_safe(self._tray_path)
+
+    def _publish_windows_file(self, source: str, destination: str) -> None:
+        if os.path.isfile(destination):
+            return
+
+        fs.create_dirs(os.path.dirname(destination))
+        tray_path = fs.create_dirs(self._tray_path)
+        # A hardlink into the shared cache retains the source ACL, which can
+        # deny access after Sandbox recreates the task user. Create the staged
+        # file in the cache's tray so it inherits the cache ACL.
+        with open(source, 'rb') as src:
+            fd, staged_path = tempfile.mkstemp(dir=tray_path)
+            try:
+                with os.fdopen(fd, 'wb') as staged:
+                    shutil.copyfileobj(src, staged)
+                try:
+                    fs.move(staged_path, destination)
+                except FileExistsError:
+                    pass  # Another writer published this blob.
+            finally:
+                fs.ensure_removed(staged_path)
+
     def add_file(self, file_path):
         try:
             new_hash, new_size = hashing.git_like_hash_with_size(file_path)
@@ -192,6 +220,10 @@ class FileStore(object):
             raise e
 
         in_store_path = self.__find_path(new_hash)
+
+        if os.name == 'nt' and not os.path.islink(file_path):
+            self._publish_windows_file(file_path, in_store_path)
+            return new_hash, new_size
 
         try:
             hardlink(file_path, in_store_path)

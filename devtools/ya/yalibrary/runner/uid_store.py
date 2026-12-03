@@ -97,6 +97,9 @@ class UidStore(object):
     def flush(self):
         self._lru_store.flush()
 
+    def clear_tray(self) -> None:
+        self._file_store.clear_tray()
+
     def analyze(self, display):
         sz = collections.Counter()
         qty = collections.Counter()
@@ -111,6 +114,9 @@ class UidStore(object):
             display.emit_message('{:10} {:5} - {}'.format(size, qty[name], name))
 
     def strip(self, uids_filter):
+        if os.name == 'nt':
+            self.clear_tray()
+
         def item_timestamp(item):
             return max([z[2] for z in item])
 

@@ -1326,6 +1326,8 @@ class Context:
             )
         with stager.scope('configure-local-cache'):
             self.cache = self._cache_factory.get_local_cache_instance(self.garbage_dir)
+            if windows.on_win():
+                self.cache.clear_tray()
 
         print_status("Configuration done. Preparing for execution")
 
