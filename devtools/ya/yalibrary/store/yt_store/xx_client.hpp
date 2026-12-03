@@ -124,6 +124,11 @@ namespace NYa {
             Cancelled,
         };
 
+        enum class EPutErrorDelivery {
+            ConfiguredException,
+            TypedOutcome,
+        };
+
         enum class EPutStage {
             Preparation,
             Archive,
@@ -220,7 +225,8 @@ namespace NYa {
         bool Has(const TString& uid);
         bool TryRestore(const TString& uid, const TString& intoDir);
         bool Put(const TPutOptions& options);
-        TPutResult PutWithOutcome(const TPutOptions& options);
+        TPutResult PutWithOutcome(const TPutOptions& options,
+                                  EPutErrorDelivery delivery = EPutErrorDelivery::ConfiguredException);
         TMetrics GetMetrics() const;
         void Strip();
         void DataGc(const TDataGcOptions& options);

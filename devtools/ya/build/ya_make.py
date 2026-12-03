@@ -453,6 +453,7 @@ def get_yt_token(opts):
 class CacheFactory:
     def __init__(self, opts):
         self._opts = opts
+        self.warming_yt_profile = None
         self.warming_manifest = None
         if getattr(opts, 'bazel_remote_warming_manifest', None):
             from yalibrary.bazel_warming.manifest import ManifestWriter
@@ -475,9 +476,10 @@ class CacheFactory:
             'yt_local_max_nodes_per_core',
             'stat_only_report_file',
         )
-        if getattr(self._opts, 'larry_addr', None) is not None and not any(
-            getattr(self._opts, name, False) for name in frontend_consumers
-        ):
+        selects_larry = getattr(self._opts, 'larry_addr', None) is not None or (
+            getattr(self._opts, 'yt_local_warming_runner', 'classic') == 'larry-sync' and not self._opts.use_distbuild
+        )
+        if selects_larry and not any(getattr(self._opts, name, False) for name in frontend_consumers):
             return None
         return core_async.future(self.get_dist_cache_instance)
 
@@ -593,7 +595,7 @@ class CacheFactory:
         else:
             yt_store_class = yt_store.YtStore
 
-        return yt_store_class(
+        store = yt_store_class(
             self._opts.yt_proxy,
             self._opts.yt_dir,
             token=token,
@@ -614,6 +616,15 @@ class CacheFactory:
             allow_go=self._opts.yt_store_allow_go,
             cleanup_put_archive=getattr(self._opts, 'yt_store_async_put', False),
         )
+        if getattr(self._opts, 'yt_local_warming_runner', 'classic') == 'larry-sync':
+            self.warming_yt_profile = yt_local_warming.YtSelectionProfile(
+                store,
+                self._opts.yt_proxy,
+                self._opts.yt_dir,
+                self._opts.yt_proxy_role,
+                token,
+            )
+        return store
 
     def _can_use_bazel_remote_cache(self):
         import devtools.ya.build.build_opts as build_opts
@@ -1337,6 +1348,7 @@ class Context:
         # Save graph size before any strip operations for statistics
         self.total_nodes_before_strip = len(self.graph.get('graph', []))
 
+        warming_probe_uid = self.graph['graph'][0]['uid'] if self.graph['graph'] else None
         warming_results = None
         if self.warming_manifest is not None or opts.bazel_remote_warming:
             warming_results = select_bazel_warming_results(self.graph, opts, self.dist_cache, self.warming_manifest)
@@ -1494,6 +1506,18 @@ class Context:
             logger.info('YT warmup execution selection: %s', selection)
             if getattr(app_ctx, 'evlog', None):
                 app_ctx.evlog.get_writer('yt_store')('execution-selection', **selection)
+
+        self.larry_warming_plan = yt_local_warming.select_local_larry(
+            opts,
+            self.dist_cache,
+            getattr(self._cache_factory, 'warming_yt_profile', None),
+            warming_probe_uid,
+            read_password=self._cache_factory._read_bazel_password,
+            read_token=lambda: get_yt_token(opts),
+            initially_present=len(getattr(self, 'yt_cached_results', ())),
+        )
+        if self.larry_warming_plan is not None:
+            opts.larry_addr = self.larry_warming_plan.address
 
         # We assume that graph won't be modified after this point. Lite graph should be same as full one -- but lite!
 
@@ -2480,11 +2504,21 @@ class YaMake:
                             display=self.app_ctx.display,
                             output_replacements=self.ctx.output_replacements,
                             sandbox_token=sandbox_token,
-                            cache_layers=from_build_options(
-                                self.opts,
-                                CacheFactory._read_bazel_password,
-                                address=address,
-                                read_yt_token=lambda: get_yt_token(self.opts),
+                            cache_layers=(
+                                self.ctx.larry_warming_plan.cache_layers
+                                if getattr(self.ctx, 'larry_warming_plan', None) is not None
+                                else from_build_options(
+                                    self.opts,
+                                    CacheFactory._read_bazel_password,
+                                    address=address,
+                                    read_yt_token=lambda: get_yt_token(self.opts),
+                                )
+                            ),
+                            warming_report_path=getattr(self.opts, 'yt_local_warming_report', None),
+                            warming_initially_present=(
+                                self.ctx.larry_warming_plan.initially_present
+                                if getattr(self.ctx, 'larry_warming_plan', None) is not None
+                                else 0
                             ),
                             result_context=self.ctx,
                             build_variables=collect_build_variables(
@@ -2492,7 +2526,7 @@ class YaMake:
                             ),
                             environment_whitelist=self.opts.larry_environment_whitelist,
                             test_environment_whitelist=self.opts.larry_test_environment_whitelist,
-                            build_threads=self.opts.build_threads,
+                            build_threads=self.ctx.threads,
                             build_cache_policy='ignore' if self.opts.clear_build else 'use',
                             test_threads=getattr(self.opts, 'test_threads', 0),
                             diagnostics=diagnostics,

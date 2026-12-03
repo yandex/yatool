@@ -17,13 +17,19 @@ def validate_yt_publication_selection(address, options):
         return
     if not address.startswith('sync:'):
         raise yarg.ArgsValidatingException('YT publication requires an isolated sync Larry address')
-    if getattr(options, 'yt_store_crit', None) is not None:
-        raise yarg.ArgsValidatingException('Critical YT failure policies are not supported with Larry publication')
-    if (
-        getattr(options, 'yt_replace_result_yt_upload_only', False)
-        or getattr(options, 'yt_store_codec', None) == 'no_data'
+    warming = getattr(options, 'yt_local_warming_runner', 'classic') == 'larry-sync'
+    if not warming:
+        if getattr(options, 'yt_store_crit', None) is not None:
+            raise yarg.ArgsValidatingException('Critical YT failure policies are not supported with Larry publication')
+        if (
+            getattr(options, 'yt_replace_result_yt_upload_only', False)
+            or getattr(options, 'yt_store_codec', None) == 'no_data'
+        ):
+            raise yarg.ArgsValidatingException('Metadata-only Yndexer uploads are not supported with Larry')
+    elif getattr(options, 'yt_store_codec', None) == 'no_data' and not getattr(
+        options, 'yt_replace_result_yt_upload_only', False
     ):
-        raise yarg.ArgsValidatingException('Metadata-only Yndexer uploads are not supported with Larry')
+        raise yarg.ArgsValidatingException('no_data requires explicit Yndexer upload-only selection')
     if getattr(options, 'clear_build', False):
         raise yarg.ArgsValidatingException('Forced execution cannot be combined with YT publication')
 
@@ -48,6 +54,8 @@ class LarryOptions(yarg.Options):
     def __init__(self):
         super().__init__()
         self.larry_addr = None
+        self.yt_local_warming_runner = 'classic'
+        self.yt_local_warming_report = None
         self.larry_requested_addr = None
         self.larry_local_cache = True
         self.larry_proactive_update_interval = 86400
@@ -58,6 +66,22 @@ class LarryOptions(yarg.Options):
     @staticmethod
     def consumer():
         return [
+            yarg.ArgConsumer(
+                ['--yt-local-warming-runner'],
+                help='Choose classic or isolated Larry after local/DistBuild warming selection',
+                hook=yarg.SetValueHook('yt_local_warming_runner', values=['classic', 'larry-sync']),
+                group=groups.LARRY_OPT_GROUP,
+                visible=yarg.HelpLevel.INTERNAL,
+            ),
+            yarg.ConfigConsumer('yt_local_warming_runner'),
+            yarg.ArgConsumer(
+                ['--yt-local-warming-report'],
+                help='Stream local Larry warming outcomes as JSON lines to this file',
+                hook=yarg.SetValueHook('yt_local_warming_report'),
+                group=groups.LARRY_OPT_GROUP,
+                visible=yarg.HelpLevel.INTERNAL,
+            ),
+            yarg.ConfigConsumer('yt_local_warming_report'),
             yarg.ArgConsumer(
                 ['--larry-runner'],
                 help=(
@@ -91,6 +115,14 @@ class LarryOptions(yarg.Options):
         ]
 
     def postprocess(self):
+        if self.yt_local_warming_runner not in ('classic', 'larry-sync'):
+            raise yarg.ArgsValidatingException('yt_local_warming_runner must be classic or larry-sync')
+        if self.yt_local_warming_report is not None and (
+            not isinstance(self.yt_local_warming_report, str) or not self.yt_local_warming_report
+        ):
+            raise yarg.ArgsValidatingException('yt_local_warming_report must be a nonempty path')
+        if self.yt_local_warming_report is not None and self.yt_local_warming_runner != 'larry-sync':
+            raise yarg.ArgsValidatingException('yt_local_warming_report requires the larry-sync warming runner')
         if self.larry_addr is not None and self.larry_addr.startswith('grpc-sync:'):
             raise yarg.ArgsValidatingException('Use sync: to run a Larry gRPC subprocess')
         if type(self.larry_proactive_update_interval) is not int or self.larry_proactive_update_interval < 0:
@@ -110,42 +142,45 @@ class LarryOptions(yarg.Options):
             self.larry_requested_addr = self.larry_addr
             self.larry_addr = 'sync:'
 
-        # Validate the selected runner before graph construction: otherwise distbuild
-        # silently wins dispatch, and local-runner limits can be silently ignored.
-        # Keep Larry compatibility here, using yarg's merged, processed options.
-        if getattr(params, 'use_distbuild', False):
-            raise yarg.ArgsValidatingException('--larry-runner cannot be combined with --dist')
+        validate_local_runner(self.larry_addr, params)
 
-        validate_yt_publication_selection(self.larry_addr, params)
 
-        if self.larry_addr == SYNC_ADDRESS and sys.platform not in ('linux', 'darwin', 'win32'):
-            raise yarg.ArgsValidatingException('A Larry sync address without a path requires Linux, macOS or Windows')
+def validate_local_runner(address, params):
+    # Used early for the global selector and after estimation for local warming.
+    # Validate merged options before dispatch can silently ignore local limits.
+    if getattr(params, 'use_distbuild', False):
+        raise yarg.ArgsValidatingException('--larry-runner cannot be combined with --dist')
 
-        if getattr(params, 'yt_store', False) and not is_grpc_address(self.larry_addr):
-            # SetValueHook tracks CLI, environment and config assignments even
-            # when the explicitly supplied value equals a built-in default.
-            yt_overrides = ['yt_proxy', 'yt_dir', 'yt_proxy_role', 'yt_token', 'yt_token_path']
-            if any(getattr(params, f'_{name}_counter', 0) for name in yt_overrides):
-                raise yarg.ArgsValidatingException('Per-build YT settings require a gRPC Larry address')
+    validate_yt_publication_selection(address, params)
 
-        unsupported = (
-            ('--lld-threads', getattr(params, 'lld_threads', None) is not None),
-            # SetValueHook counts CLI, environment and config assignments, including
-            # explicit zero/default values; automatic LTO defaults are not requests.
-            ('--link-threads', bool(getattr(params, '_link_threads_counter', 0))),
-            ('--memory-limit', getattr(params, 'memory_limit', None) is not None),
-            ('--bazel-remote-warming-manifest', getattr(params, 'bazel_remote_warming_manifest', None) is not None),
+    if address == SYNC_ADDRESS and sys.platform not in ('linux', 'darwin', 'win32'):
+        raise yarg.ArgsValidatingException('A Larry sync address without a path requires Linux, macOS or Windows')
+
+    if getattr(params, 'yt_store', False) and not is_grpc_address(address):
+        # SetValueHook tracks CLI, environment and config assignments even
+        # when the explicitly supplied value equals a built-in default.
+        yt_overrides = ['yt_proxy', 'yt_dir', 'yt_proxy_role', 'yt_token', 'yt_token_path']
+        if any(getattr(params, f'_{name}_counter', 0) for name in yt_overrides):
+            raise yarg.ArgsValidatingException('Per-build YT settings require a gRPC Larry address')
+
+    unsupported = (
+        ('--lld-threads', getattr(params, 'lld_threads', None) is not None),
+        # SetValueHook counts CLI, environment and config assignments, including
+        # explicit zero/default values; automatic LTO defaults are not requests.
+        ('--link-threads', bool(getattr(params, '_link_threads_counter', 0))),
+        ('--memory-limit', getattr(params, 'memory_limit', None) is not None),
+        ('--bazel-remote-warming-manifest', getattr(params, 'bazel_remote_warming_manifest', None) is not None),
+    )
+    for option, requested in unsupported:
+        if requested:
+            raise yarg.ArgsValidatingException(f'{option} is not supported with Larry')
+
+    if getattr(params, 'bazel_remote_warming', False) and any(
+        getattr(params, name, False)
+        for name in ('run_tagged_tests_on_sandbox', 'frepkage_target_uid', 'force_create_frepkage')
+    ):
+        raise yarg.ArgsValidatingException(
+            'Larry Bazel warming cannot dispatch tests to Sandbox or prepare test packages'
         )
-        for option, requested in unsupported:
-            if requested:
-                raise yarg.ArgsValidatingException(f'{option} is not supported with Larry')
 
-        if getattr(params, 'bazel_remote_warming', False) and any(
-            getattr(params, name, False)
-            for name in ('run_tagged_tests_on_sandbox', 'frepkage_target_uid', 'force_create_frepkage')
-        ):
-            raise yarg.ArgsValidatingException(
-                'Larry Bazel warming cannot dispatch tests to Sandbox or prepare test packages'
-            )
-
-        validate_bazel_publication_selection(self.larry_addr, params)
+    validate_bazel_publication_selection(address, params)

@@ -1,6 +1,9 @@
 """Choose a small local YT warmup without changing the configured graph."""
 
 from collections import Counter
+from dataclasses import dataclass, field
+
+from devtools.ya.core.error import ExitCodes
 
 import yalibrary.platform_matcher as pm
 
@@ -104,3 +107,66 @@ def select_execution(
         decision['mode'] = 'local'
         decision['reason'] = 'small-graph' if graph['result'] else 'nothing-to-build'
     return decision
+
+
+class WarmingPreparationError(Exception):
+    mute = True
+    retriable = False
+    exit_code = ExitCodes.INFRASTRUCTURE_ERROR
+
+
+@dataclass(frozen=True, repr=False)
+class YtSelectionProfile:
+    store: object
+    proxy: str
+    directory: str
+    proxy_role: str | None
+    token: str | None = field(repr=False)
+
+    def matches(self, opts):
+        return (self.proxy, self.directory, self.proxy_role) == (opts.yt_proxy, opts.yt_dir, opts.yt_proxy_role)
+
+
+@dataclass(frozen=True)
+class LocalWarmingPlan:
+    address: str
+    cache_layers: tuple
+    initially_present: int
+    report_path: str | None
+
+
+def select_local_larry(opts, cache, profile, probe_uid, *, read_password, read_token, initially_present=0):
+    """Resolve only the final local route, preserving the frontend's selection."""
+    if opts.use_distbuild or getattr(opts, 'yt_local_warming_runner', 'classic') != 'larry-sync':
+        return None
+    from devtools.ya.build.build_opts.larry import SYNC_ADDRESS, validate_local_runner
+    from devtools.ya.build.larry_client.cache_options import from_build_options
+
+    address = opts.larry_addr or SYNC_ADDRESS
+    validate_local_runner(address, opts)
+    if not opts.yt_store or opts.yt_readonly:
+        raise WarmingPreparationError('Larry warming requires a configured writable YT cache')
+    if not opts.build_threads:
+        raise WarmingPreparationError('Larry warming requires execution; configure-only does not warm the cache')
+    if profile is not None and not profile.matches(opts):
+        raise WarmingPreparationError('YT selection and execution profiles differ')
+    if opts.yt_replace_result or opts.dist_cache_evict_cached:
+        if profile is None or profile.store is not cache or cache is None or cache.tag() != 'YT' or probe_uid is None:
+            raise WarmingPreparationError('Local Larry warming requires selection by the matching prepared YT store')
+        try:
+            # Has is the native metadata-preparation barrier, even when no
+            # candidate was eligible and the selected result set is empty.
+            cache.has(probe_uid)
+            if cache.disabled():
+                raise WarmingPreparationError('YT selection preparation is unavailable')
+        except WarmingPreparationError:
+            raise
+        except Exception:
+            raise WarmingPreparationError('YT selection metadata preparation failed') from None
+    layers = from_build_options(
+        opts,
+        read_password,
+        address=address,
+        read_yt_token=(lambda: profile.token) if profile is not None else read_token,
+    )
+    return LocalWarmingPlan(address, tuple(layers), initially_present, getattr(opts, 'yt_local_warming_report', None))

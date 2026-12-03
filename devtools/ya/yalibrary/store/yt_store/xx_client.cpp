@@ -812,7 +812,7 @@ namespace NYa {
             });
         }
 
-        TPutResult PutWithOutcome(const TPutOptions& options) {
+        TPutResult PutWithOutcome(const TPutOptions& options, EPutErrorDelivery delivery) {
             if (options.Files.empty()) {
                 DEBUG_LOG << "Put (" << options.Uid << ") is failed: empty file list";
                 return {.Status = EPutStatus::Skipped};
@@ -961,7 +961,9 @@ namespace NYa {
                 } catch (...) {
                 }
                 if (CritLevel_ == ECritLevel::PUT) {
-                    Disable(true);
+                    // Preserve critical backend disablement while allowing Larry
+                    // to account for the failure separately from command results.
+                    Disable(delivery == EPutErrorDelivery::ConfiguredException);
                 }
                 Metrics_.CountFailures("put");
                 DEBUG_LOG << logPrefix << "to YT failed: " << CurrentExceptionMessage();
@@ -2913,8 +2915,8 @@ namespace NYa {
                result.Status == EPutStatus::TransactionConflict;
     }
 
-    TYtStore::TPutResult TYtStore::PutWithOutcome(const TPutOptions& options) {
-        return Impl_->PutWithOutcome(options);
+    TYtStore::TPutResult TYtStore::PutWithOutcome(const TPutOptions& options, EPutErrorDelivery delivery) {
+        return Impl_->PutWithOutcome(options, delivery);
     }
 
     TYtStore::TMetrics TYtStore::GetMetrics() const {
