@@ -813,7 +813,9 @@ def _run_ymake(**kwargs):
                 if exit_code == 3:
                     raise YMakeNeedRetryError('YMake wants to be retried', [_f for _f in [custom_build_dir] if _f])
                 if exit_code < 0:
-                    raise YMakeNeedRetryError('YMake crashed', [_f for _f in [custom_build_dir] if _f])
+                    raise YMakeNeedRetryError(
+                        f'YMake crashed (exit code {exit_code})', [_f for _f in [custom_build_dir] if _f]
+                    )
                 raise YMakeError('YMake failed with exit code {}'.format(exit_code), exit_code=exit_code)
 
             if os.path.exists(kwargs['dump_meta']):
