@@ -345,12 +345,13 @@ def _strip_unused_nodes(
         if node is not None:
             result_nodes.append(node)
             for dep in node['deps']:
-                visit(dep)
+                visit(dep)  # noqa: F821
 
     for uid in result:
         visit(uid)
 
     # Break the recursive closure so the graph does not wait for cyclic GC.
+    # Pyflakes checks the recursive call after processing this deletion.
     del visit
     logger.debug('stripped %d, left %d nodes', len(graph_nodes) - len(result_nodes), len(result_nodes))
 
