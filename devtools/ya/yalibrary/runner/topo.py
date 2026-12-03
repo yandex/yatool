@@ -89,24 +89,31 @@ class Topo(object):
 
     def add_node(self, node):
         with self._lock:
-            if node in self._dsu:
-                return
-            self._dsu[node] = 1
-            self._who_awaits[node] = []
-            self._awaiting[node] = 0
+            self._add_node_locked(node)
+
+    def _add_node_locked(self, node: collections.abc.Hashable) -> bool:
+        if node in self._dsu:
+            return False
+        self._dsu[node] = 1
+        self._who_awaits[node] = []
+        self._awaiting[node] = 0
+        return True
 
     def add_deps(self, from_node, *to_nodes):
         with self._lock:
             for to_node in to_nodes:
-                assert to_node in self._dsu, "Node {} is not in DSU".format(to_node)  # check existence
-                assert from_node in self._dsu, "Node {} is not in DSU".format(from_node)  # check existence
-                assert from_node not in self._scheduled, "Node {} has been already scheduled".format(from_node)
+                self._add_dep_locked(from_node, to_node)
 
-                self._deps[from_node].append(to_node)
+    def _add_dep_locked(self, from_node: collections.abc.Hashable, to_node: collections.abc.Hashable) -> None:
+        assert to_node in self._dsu, "Node {} is not in DSU".format(to_node)  # check existence
+        assert from_node in self._dsu, "Node {} is not in DSU".format(from_node)  # check existence
+        assert from_node not in self._scheduled, "Node {} has been already scheduled".format(from_node)
 
-                if to_node not in self._completed:
-                    self._who_awaits[to_node].append(from_node)
-                    self._awaiting[from_node] += 1
+        self._deps[from_node].append(to_node)
+
+        if to_node not in self._completed:
+            self._who_awaits[to_node].append(from_node)
+            self._awaiting[from_node] += 1
 
     def add_dep_nodes(self, from_node: _Node, to_nodes: collections.abc.Iterable[_Node]) -> list[_Node]:
         """Add missing to_nodes and dependencies on them; return the added nodes.
@@ -117,10 +124,9 @@ class Topo(object):
         added: list[_Node] = []
         with self._lock:
             for to_node in to_nodes:
-                if to_node not in self._dsu:
-                    self.add_node(to_node)
+                if self._add_node_locked(to_node):
                     added.append(to_node)
-                self.add_deps(from_node, to_node)
+                self._add_dep_locked(from_node, to_node)
         return added
 
     def merge_nodes(self, node1, node2):
