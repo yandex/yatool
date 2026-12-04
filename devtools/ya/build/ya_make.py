@@ -2512,6 +2512,8 @@ class YaMake:
                             )
                         sandbox_token = self.app_ctx.fetcher_params[2] or ''
                         diagnostics = DiagnosticOptions.from_build_options(self.opts)
+                        from devtools.libs.limits.python import limits
+
                         client = LarryClient(
                             callback,
                             self.ctx.graph,
@@ -2545,6 +2547,10 @@ class YaMake:
                             ),
                             environment_whitelist=self.opts.larry_environment_whitelist,
                             test_environment_whitelist=self.opts.larry_test_environment_whitelist,
+                            build_directory=self.opts.requested_build_directory,
+                            keep_build_roots=self.opts.keep_temps,
+                            enforce_output_size=self.opts.limit_build_root_size,
+                            max_output_size=limits.get_max_result_size() if self.opts.limit_build_root_size else 0,
                             build_threads=self.ctx.threads,
                             build_cache_policy='ignore' if self.opts.clear_build else 'use',
                             test_threads=getattr(self.opts, 'test_threads', 0),

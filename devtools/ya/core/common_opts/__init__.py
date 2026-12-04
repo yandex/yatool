@@ -307,6 +307,7 @@ class CustomSourceRootOptions(Options):
 class CustomBuildRootOptions(Options):
     def __init__(self):
         self.custom_build_directory = None
+        self.requested_build_directory = None
 
     @staticmethod
     def consumer():
@@ -324,6 +325,8 @@ class CustomBuildRootOptions(Options):
     def postprocess(self):
         if self.custom_build_directory is not None:
             self.custom_build_directory = exts.path2.abspath(self.custom_build_directory, expand_user=True)
+        # targets_deref later repurposes custom_build_directory as legacy bld_root.
+        self.requested_build_directory = self.custom_build_directory
 
 
 class CustomMiscBuildInfoDirOptions(Options):

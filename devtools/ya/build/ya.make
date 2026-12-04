@@ -17,6 +17,7 @@ PY_SRCS(
 )
 
 PEERDIR(
+    devtools/libs/limits/python
     devtools/ya/test/suite_storage/disk
     contrib/python/humanfriendly
     contrib/python/pyre2
