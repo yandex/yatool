@@ -36,6 +36,7 @@ def create_tar(
     dereference=False,
     work_dir=None,
     include_root=False,
+    zstd_frame_size=None,
 ):
     '''
     Creates stable archive by default (bitexact for same content):
@@ -53,6 +54,7 @@ def create_tar(
         which will be called when src is successfully added to the archive
     :param dereference: dereference symbolic links
     :param include_root: include directory inputs themselves to retain empty roots and their metadata
+    :param zstd_frame_size: see library.python.archive.tar
     '''
     if isinstance(paths, six.string_types):
         # (path, arcname)
@@ -69,6 +71,7 @@ def create_tar(
             postprocess,
             dereference,
             include_root=include_root,
+            zstd_frame_size=zstd_frame_size,
         )
         shutil.move(temp_tar_path, tar_file_path)
 

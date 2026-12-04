@@ -177,8 +177,14 @@ def tar(
     postprocess=None,
     dereference=False,
     include_root=False,
+    zstd_frame_size=None,
 ):
-    """Create a tar archive, optionally retaining directory inputs and their metadata."""
+    """Create a tar archive, optionally retaining directory inputs and their metadata.
+
+    zstd_frame_size: libarchive closes a zstd frame once it has taken this many uncompressed bytes (at least 1024),
+    checking after each write, so a frame may run over by one write; a reader can start decompressing at any frame
+    boundary. None writes a single frame.
+    """
     if isinstance(paths, six.string_types):
         paths = [paths]
 
@@ -191,6 +197,8 @@ def tar(
         temp_tar_path, stream = None, output
 
     compression_level = get_compression_level(compression_filter, compression_level)
+    if zstd_frame_size is not None and compression_filter != ZSTD:
+        raise ValueError("zstd_frame_size requires the {} compression filter".format(ZSTD))
 
     try:
         if compression_filter:
@@ -202,6 +210,8 @@ def tar(
             # force gzip don't store mtime of the original file being compressed (http://www.gzip.org/zlib/rfc-gzip.html#file-format)
             if fixed_mtime is not None and compression_filter == GZIP:
                 filter_opts["timestamp"] = ""
+            if zstd_frame_size is not None:
+                filter_opts["max-frame-in"] = str(zstd_frame_size)
         else:
             filter_name = filter_opts = None
 
