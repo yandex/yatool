@@ -38,6 +38,7 @@ IF (NOT YA_OPENSOURCE)
         devtools/ya/handlers/project
         devtools/ya/handlers/recipe
         devtools/ya/handlers/svn
+        devtools/ya/handlers/update_larry_beta
         devtools/ya/handlers/upload
         devtools/ya/handlers/vmctl
         devtools/ya/handlers/whoami
@@ -58,6 +59,10 @@ IF (NOT YA_OPENSOURCE)
 ENDIF()
 
 END()
+
+IF (NOT YA_OPENSOURCE)
+    RECURSE(update_larry_beta)
+ENDIF()
 
 RECURSE(
     __trace__

@@ -26,6 +26,7 @@ from yalibrary.display import build_term_display
 EXACT_MATCH_HANDLERS = [
     'maven-import',
     'tool',
+    'update-larry-beta',
 ]
 EMPTY_KEY = '__EMPTY__'
 
