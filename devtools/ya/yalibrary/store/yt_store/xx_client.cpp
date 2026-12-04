@@ -579,26 +579,42 @@ namespace NYa {
 
         class TYtErrorRetrier {
         public:
-            TYtErrorRetrier(NThreading::TCancellationToken cancellationToken, std::size_t maxRetries, TDuration maxTime,
-                            NThreading::TCancellationToken requestCancellation = NThreading::TCancellationToken::Default())
-                : Cancellation_{std::move(cancellationToken)}
+            enum class EOperation {
+                Regular,
+                LegacyInsert,
+            };
+
+            TYtErrorRetrier(
+                NThreading::TCancellationToken cancellation,
+                NThreading::TCancellationToken requestCancellation,
+                TDuration retryTimeLimit,
+                EOperation operation = EOperation::Regular
+            )
+                : Cancellation_{std::move(cancellation)}
                 , RequestCancellation_{std::move(requestCancellation)}
+                , InsertRetryTimeLimit_{operation == EOperation::LegacyInsert ? retryTimeLimit : TDuration::Zero()}
             {
-                auto retryClassFunction = [token = Cancellation_, requestToken = RequestCancellation_](const yexception& e) {
+                auto retryClassFunction = [token = Cancellation_, requestToken = RequestCancellation_, operation](const yexception& e) {
                     requestToken.ThrowIfTokenCancelled();
                     token.ThrowIfCancellationRequested();
-                    if (IsYtError(e) && IsTemporaryYtStoreError(e)) {
-                        return ERetryErrorClass::ShortRetry;
+                    if (!IsYtError(e) || !IsTemporaryYtStoreError(e)) {
+                        return ERetryErrorClass::NoRetry;
                     }
-                    return ERetryErrorClass::NoRetry;
+                    const auto& error = static_cast<const NYT::TErrorResponse&>(e);
+                    if (operation == EOperation::LegacyInsert &&
+                        error.GetError().ContainsErrorCode(NYT::NClusterErrorCodes::NTabletClient::AllWritesDisabled))
+                    {
+                        return ERetryErrorClass::LongRetry;
+                    }
+                    return ERetryErrorClass::ShortRetry;
                 };
                 RetryPolicy_ = TRetryPolicy::GetExponentialBackoffPolicy(
                     std::move(retryClassFunction),
                     RETRY_MIN_DELAY,
-                    RETRY_MIN_DELAY, // not used
+                    RETRY_OVERLOAD_DELAY,
                     RETRY_MAX_DELAY,
-                    maxRetries,
-                    maxTime,
+                    retryTimeLimit ? std::numeric_limits<std::size_t>::max() : RETRY_MAX_COUNT,
+                    retryTimeLimit ? retryTimeLimit : TDuration::Max(),
                     RETRY_SCALE_FACTOR
                 );
             }
@@ -623,22 +639,45 @@ namespace NYa {
                 ThrowIfCancelled();
             }
 
+            static constexpr size_t RETRY_MAX_COUNT = 5;
             static constexpr TDuration RETRY_MIN_DELAY = TDuration::Seconds(0.1);
+            static constexpr TDuration RETRY_OVERLOAD_DELAY = TDuration::Seconds(1);
             static constexpr double RETRY_SCALE_FACTOR = 1.3;
             static constexpr TDuration RETRY_MAX_DELAY = TDuration::Seconds(10);
 
+            std::function<void(TDuration)> MakeSleepFunction() const {
+                if (!InsertRetryTimeLimit_) {
+                    return [this](TDuration delay) { WaitForRetry(delay); };
+                }
+
+                // Conflict lookup and all retries share the time since the first insertion attempt.
+                const auto deadline = InsertRetryTimeLimit_.ToDeadLine();
+                return [this, deadline](TDuration delay) {
+                    ThrowIfCancelled();
+                    // DoWithRetry calls its sleep function while handling the original error.
+                    if (TInstant::Now() + delay >= deadline) {
+                        throw;
+                    }
+                    WaitForRetry(delay);
+                    if (TInstant::Now() >= deadline) {
+                        throw;
+                    }
+                };
+            }
+
             template <class TResult>
             auto WithRetry(std::function<TResult()> func) -> decltype(func()) {
-                return *DoWithRetry(func, RetryPolicy_, true, {}, [this](TDuration delay) { WaitForRetry(delay); });
+                return *DoWithRetry(func, RetryPolicy_, true, {}, MakeSleepFunction());
             }
 
             void WithRetry(std::function<void()> func) {
-                DoWithRetry<yexception>(func, RetryPolicy_, true, {}, [this](TDuration delay) { WaitForRetry(delay); });
+                DoWithRetry<yexception>(func, RetryPolicy_, true, {}, MakeSleepFunction());
             }
 
             using TRetryPolicy = IRetryPolicy<const yexception&>;
             NThreading::TCancellationToken Cancellation_;
             NThreading::TCancellationToken RequestCancellation_;
+            TDuration InsertRetryTimeLimit_;
             TRetryPolicy::TPtr RetryPolicy_;
 
         };
@@ -682,11 +721,7 @@ namespace NYa {
                 ValidateRegexp(item.NameRe);
             }
 
-            std::size_t maxRetries = RETRY_MAX_COUNT;
-            auto maxTime = TDuration::Max();
             if (RetryTimeLimit_) {
-                maxRetries = std::numeric_limits<std::size_t>::max();
-                maxTime = options.RetryTimeLimit;
                 if (options.InitTimeout && options.InitTimeout < RetryTimeLimit_) {
                     WARNING_LOG << "init timeout (" <<  HumanReadable(options.InitTimeout) <<
                         ") is less than retry time limit (" << HumanReadable(RetryTimeLimit_) << ")";
@@ -696,7 +731,15 @@ namespace NYa {
                             ") is less than retry time limit (" << HumanReadable(RetryTimeLimit_) << ")";
                 }
             }
-            RetrierPtr_ = std::make_shared<TYtErrorRetrier>(CancellationSource_.Token(), maxRetries, maxTime, options.Cancellation);
+            RetrierPtr_ = std::make_shared<TYtErrorRetrier>(CancellationSource_.Token(), options.Cancellation, RetryTimeLimit_);
+            if (!options.ReadOnly) {
+                LegacyInsertRetrier_ = MakeHolder<TYtErrorRetrier>(
+                    CancellationSource_.Token(),
+                    options.Cancellation,
+                    RetryTimeLimit_ ? RetryTimeLimit_ : DEFAULT_INSERT_RETRY_TIME_LIMIT,
+                    TYtErrorRetrier::EOperation::LegacyInsert
+                );
+            }
 
             TDuration initTimeout{};
             if (options.InitTimeout) {
@@ -812,7 +855,16 @@ namespace NYa {
             });
         }
 
+        TPutResult PutLegacy(const TPutOptions& options) {
+            auto& retrier = LegacyInsertRetrier_ ? *LegacyInsertRetrier_ : *RetrierPtr_;
+            return PutWithOutcome(options, EPutErrorDelivery::ConfiguredException, retrier);
+        }
+
         TPutResult PutWithOutcome(const TPutOptions& options, EPutErrorDelivery delivery) {
+            return PutWithOutcome(options, delivery, *RetrierPtr_);
+        }
+
+        TPutResult PutWithOutcome(const TPutOptions& options, EPutErrorDelivery delivery, TYtErrorRetrier& insertRetrier) {
             if (options.Files.empty()) {
                 DEBUG_LOG << "Put (" << options.Uid << ") is failed: empty file list";
                 return {.Status = EPutStatus::Skipped};
@@ -840,6 +892,7 @@ namespace NYa {
                 if (options.Codec == NO_DATA_CODEC) {
                     stage = EPutStage::MetadataWrite;
                     const auto committed = WriteMeta(
+                        insertRetrier,
                         config,
                         options.SelfUid,
                         options.Uid,
@@ -864,6 +917,7 @@ namespace NYa {
                     if (meta && meta->ChildAsString("name") == name && meta->ChildAsString("self_uid") == options.SelfUid) {
                         stage = EPutStage::MetadataWrite;
                         const auto committed = WriteMeta(
+                            insertRetrier,
                             config,
                             options.SelfUid,
                             options.Uid,
@@ -928,13 +982,13 @@ namespace NYa {
                         data = data.substr(chunk.size());
                         ++chunksCount;
                     }
-                    if (!SafeInsertRows(config, DATA_TABLE, std::move(dataRows), {"hash", "chunk_i"})) {
+                    if (!SafeInsertRows(insertRetrier, config, DATA_TABLE, std::move(dataRows), {"hash", "chunk_i"})) {
                         return {.Status = EPutStatus::TransactionConflict, .Stage = stage};
                     }
                 }
 
                 stage = EPutStage::MetadataWrite;
-                if (!WriteMeta(config, options.SelfUid, options.Uid, options.Cuid, name, options.Codec, encodedDataSize, hash, chunksCount)) {
+                if (!WriteMeta(insertRetrier, config, options.SelfUid, options.Uid, options.Cuid, name, options.Codec, encodedDataSize, hash, chunksCount)) {
                     return {.Status = EPutStatus::TransactionConflict, .Stage = stage};
                 }
                 Metrics_.IncDataSize("put", encodedDataSize);
@@ -1535,7 +1589,7 @@ namespace NYa {
         static inline const std::array ALL_TABLES = {METADATA_TABLE, DATA_TABLE, STAT_TABLE};
         static inline const size_t REMOVE_BATCH_SIZE = 10'000;
         static constexpr size_t REPLICATION_FACTOR = 3;
-        static constexpr size_t RETRY_MAX_COUNT = 5;
+        static constexpr TDuration DEFAULT_INSERT_RETRY_TIME_LIMIT = TDuration::Seconds(30);
         static constexpr TDuration DATA_GC_MIN_AGE = TDuration::Hours(2);
         static constexpr ui64 DEFAULT_METADATA_TABLET_COUNT = 128;
         static constexpr ui64 DEFAULT_DATA_TABLET_COUNT = 256;
@@ -2755,6 +2809,7 @@ namespace NYa {
         }
 
         bool WriteMeta(
+            TYtErrorRetrier& retrier,
             TConfigureResultPtr config,
             const TString& selfUid,
             const TString& uid,
@@ -2784,11 +2839,12 @@ namespace NYa {
                     ("create_time", nowYtTs);
             }
 
-            return SafeInsertRows(config, METADATA_TABLE, NYT::TNode::TListType{metaRow}, config->MetadataKeyColumns);
+            return SafeInsertRows(retrier, config, METADATA_TABLE, NYT::TNode::TListType{metaRow}, config->MetadataKeyColumns);
         }
 
         // Return true only when every row was inserted or confirmed present.
         bool SafeInsertRows(
+            TYtErrorRetrier& retrier,
             TConfigureResultPtr config,
             const NYT::TYPath& tableName,
             NYT::TNode::TListType&& rows,
@@ -2800,8 +2856,8 @@ namespace NYa {
             const auto lookupOpts = NYT::TLookupRowsOptions().Columns(keyColumns).KeepMissingRows(true);
             try {
                 // One retry state covers conflict resolution and all missing-row retries.
-                return RetrierPtr_->Do([&] {
-                    RetrierPtr_->ThrowIfCancelled();
+                return retrier.Do([&] {
+                    retrier.ThrowIfCancelled();
                     try {
                         config->MainCluster.Client->InsertRows(tablePath, rows, insertOpts);
                         return true;
@@ -2821,7 +2877,7 @@ namespace NYa {
                             }
                             keys.push_back(std::move(keyRow));
                         }
-                        RetrierPtr_->ThrowIfCancelled();
+                        retrier.ThrowIfCancelled();
                         const auto existingRows = config->MainCluster.Client->LookupRows(tablePath, keys, lookupOpts);
                         Y_ASSERT(existingRows.size() == rows.size());
 
@@ -2871,6 +2927,7 @@ namespace NYa {
         TPrepareControl PrepareControl_{};
         NThreading::TFuture<void> PrepareTask_{};
         TYtErrorRetrierPtr RetrierPtr_{};
+        THolder<TYtErrorRetrier> LegacyInsertRetrier_;
         TMetricsManager Metrics_;
         TMemorySemaphore MemSem_{DEFAULT_MAX_MEMORY_USAGE};
     };
@@ -2908,7 +2965,7 @@ namespace NYa {
     }
 
     bool TYtStore::Put(const TPutOptions& options) {
-        const auto result = PutWithOutcome(options);
+        const auto result = Impl_->PutLegacy(options);
         // Legacy Put treats a transaction conflict as a successful no-op. Typed
         // publication callers must distinguish it from a confirmed commit.
         return result.Status == EPutStatus::Published || result.Status == EPutStatus::AlreadyPresent ||
