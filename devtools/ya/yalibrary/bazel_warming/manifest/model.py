@@ -1,5 +1,6 @@
 """Строгий формат manifest: проверка схемы, идентификатора запуска и файловых путей."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import os
 from pathlib import Path, PurePosixPath
@@ -41,18 +42,33 @@ def _integer(value, name, minimum=0):
         raise ManifestError(f'{name} должен быть целым числом не меньше {minimum}.')
 
 
-def relative_output(value):
+def relative_output(value: object) -> str:
     """Превратить выход графа $(BUILD_ROOT)/... в безопасный относительный путь."""
+    if isinstance(value, str):
+        value = value.removeprefix('$(BUILD_ROOT)/')
+    return _validate_relative_path(value, allow_control_characters=False)
+
+
+def artifact_path(value: object) -> str:
+    """Validate the recorded relative name of an artifact.
+
+    Cache metadata and publication logs contain literal names. Only graph paths
+    can use the $(BUILD_ROOT) placeholder.
+    """
+    return _validate_relative_path(value, allow_control_characters=True)
+
+
+def _validate_relative_path(value: object, *, allow_control_characters: bool) -> str:
     if not isinstance(value, str):
         raise ManifestError('Путь выхода должен быть строкой.')
-    prefix = '$(BUILD_ROOT)/'
-    if value.startswith(prefix):
-        value = value[len(prefix) :]
     if (
         not value
         or '\\' in value
         or any(
-            ord(character) < 32 or ord(character) == 127 or 0xD800 <= ord(character) <= 0xDFFF for character in value
+            (code := ord(character)) == 0
+            or 0xD800 <= code <= 0xDFFF
+            or (not allow_control_characters and (code < 32 or code == 127))
+            for character in value
         )
         or PurePosixPath(value).is_absolute()
         or any(part in ('.', '..', '') for part in value.split('/'))
@@ -63,13 +79,13 @@ def relative_output(value):
     return value
 
 
-def _paths(paths):
+def _paths(paths, *, validate_path: Callable[[object], str] = relative_output):
     """Проверить уникальность путей и конфликт файла с его собственным потомком."""
     if not isinstance(paths, (tuple, list)):
         raise ManifestError('outputs должен быть списком путей.')
     seen = set()
     for path in paths:
-        if relative_output(path) != path or path in seen:
+        if validate_path(path) != path or path in seen:
             raise ManifestError(f'Некорректный или повторный путь: {path!r}.')
         seen.add(path)
     for path in seen:
@@ -96,8 +112,7 @@ class WrittenFile:
     symlink: str | None = None
 
     def validate(self):
-        if relative_output(self.path) != self.path:
-            raise ManifestError('written_files должен содержать относительные пути.')
+        artifact_path(self.path)
         _integer(self.size, 'written_files.size')
         if self.symlink is not None and (
             not isinstance(self.symlink, str) or not self.symlink or '\0' in self.symlink or os.path.isabs(self.symlink)
@@ -145,7 +160,7 @@ class Node:
                 raise ManifestError('written_files должен содержать WrittenFile.')
             item.validate()
         paths = [item.path for item in self.written_files]
-        _paths(paths)
+        _paths(paths, validate_path=artifact_path)
         if self.put_status == 'not_attempted':
             if self.written_files:
                 raise ManifestError('Для not_attempted не должно быть written_files.')

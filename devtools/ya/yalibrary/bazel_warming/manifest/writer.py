@@ -9,7 +9,8 @@ import stat
 import tempfile
 import threading
 
-from .model import Manifest, ManifestError, WrittenFile, relative_output
+from yalibrary.bazel_warming.manifest import model
+
 from .fileio import encoded_stream
 
 # -----------------------------------------------------------------------------
@@ -68,7 +69,7 @@ class ManifestWriter:
         write_manifest(self.path, self._snapshot())
 
     def _snapshot(self, complete=False, build_exit_code=None):
-        return Manifest(
+        return model.Manifest(
             run_id=self.run_id,
             nodes=tuple(self._nodes.values()),
             max_file_size=self.max_file_size,
@@ -80,11 +81,11 @@ class ManifestWriter:
         """Сохранить исходные выбранные UID ровно один раз, до удаления найденного AC."""
         with self._lock:
             if self._selected or self._finished:
-                raise ManifestError('План прогрева уже зафиксирован.')
-            snapshot = Manifest(self.run_id, tuple(nodes), self.max_file_size)
+                raise model.ManifestError('План прогрева уже зафиксирован.')
+            snapshot = model.Manifest(run_id=self.run_id, nodes=tuple(nodes), max_file_size=self.max_file_size)
             snapshot.validate()
             if any(node.put_status != 'not_attempted' for node in snapshot.nodes):
-                raise ManifestError('Начальный план не должен содержать итоги PUT.')
+                raise model.ManifestError('Начальный план не должен содержать итоги PUT.')
             self._nodes = {node.uid: node for node in snapshot.nodes}
             try:
                 write_manifest(self.path, snapshot)
@@ -97,12 +98,12 @@ class ManifestWriter:
         """Сохранить реальный размер каждого выхода, пока upload task держит build root."""
         with self._lock:
             if not self._selected or self._finished:
-                raise ManifestError('Итог PUT получен вне исполнения зафиксированного плана.')
+                raise model.ManifestError('Итог PUT получен вне исполнения зафиксированного плана.')
             if uid not in self._nodes:
                 return  # Зависимости вне выбранных результатов не расширяют план.
             try:
                 if status not in ('ok', 'failed', 'skipped'):
-                    raise ManifestError(f'Неизвестный статус PUT: {status!r}.')
+                    raise model.ManifestError(f'Неизвестный статус PUT: {status!r}.')
                 root = Path(root_dir).absolute()
                 resolved_root = root.resolve(strict=True)
                 written = []
@@ -112,16 +113,16 @@ class ManifestWriter:
                         relative = path.relative_to(root).as_posix()
                         path.resolve(strict=True).relative_to(resolved_root)
                     except ValueError as error:
-                        raise ManifestError('Выход PUT находится вне build root.') from error
+                        raise model.ManifestError('Выход PUT находится вне build root.') from error
                     mode = path.lstat().st_mode
                     if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)) or not path.is_file():
-                        raise ManifestError('Выход PUT должен быть обычным файлом или симлинком на файл.')
+                        raise model.ManifestError('Выход PUT должен быть обычным файлом или симлинком на файл.')
                     # Размер содержимого сохраняет общий лимит DistStore; цель ссылки проверяется отдельно.
                     written.append(
-                        WrittenFile(
-                            relative_output(relative),
-                            path.stat().st_size,
-                            os.readlink(path) if stat.S_ISLNK(mode) else None,
+                        model.WrittenFile(
+                            path=model.artifact_path(relative),
+                            size=path.stat().st_size,
+                            symlink=os.readlink(path) if stat.S_ISLNK(mode) else None,
                         )
                     )
                 node = replace(
@@ -151,7 +152,7 @@ class ManifestWriter:
                 or self._larry_unbuilt is not None
                 or not self._require_larry_observations
             ):
-                raise ManifestError('The Larry journal does not belong to an active warming plan.')
+                raise model.ManifestError('The Larry journal does not belong to an active warming plan.')
             observations = larry_journal.read_larry_warming_journal(
                 path=path, dispatched_uids=dispatched_uids, selected_uids=self._nodes.keys()
             )
@@ -191,16 +192,16 @@ class ManifestWriter:
         """Сохранить весь выбранный план и накопленные итоги PUT без завершения запуска."""
         with self._lock:
             if not self._selected or self._finished:
-                raise ManifestError('Нельзя сохранить снимок незафиксированного или уже завершённого manifest.')
+                raise model.ManifestError('Нельзя сохранить снимок незафиксированного или уже завершённого manifest.')
             write_manifest(self.path, self._snapshot())
 
     def finish(self, build_exit_code):
         """Завершить manifest после ожидания runner; ни один потерянный итог не допускается."""
         with self._lock:
             if not self._selected or self._finished:
-                raise ManifestError('Нельзя завершить незафиксированный или уже завершённый manifest.')
+                raise model.ManifestError('Нельзя завершить незафиксированный или уже завершённый manifest.')
             if self._error is not None:
-                raise ManifestError('Не удалось сохранить план или один из итогов PUT.') from self._error
+                raise model.ManifestError('Не удалось сохранить план или один из итогов PUT.') from self._error
             if self._require_larry_observations and self._larry_unbuilt is None:
                 # The tasklet requires a complete manifest independently of the build result.
                 return
