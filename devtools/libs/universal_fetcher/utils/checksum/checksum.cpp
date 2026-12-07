@@ -2,6 +2,7 @@
 
 #include "sha512.h"
 
+#include <util/generic/yexception.h>
 #include <util/system/file.h>
 #include <util/stream/file.h>
 #include <util/string/cast.h>
@@ -42,23 +43,35 @@ namespace NUniversalFetcher {
         return result;
     }
 
+    namespace {
+        template <class THash>
+        TString CalcShaDigest(IInputStream& input) {
+            THash hash;
+            char block[16 * 1024];
+            while (const auto size = input.Read(block, sizeof(block))) {
+                hash.Update(block, size);
+            }
+            const auto digest = hash.Final();
+            return TString(reinterpret_cast<const char*>(digest.data()), digest.size());
+        }
+    } // namespace
+
     TString CalcContentDigest(EHashAlgorithm algo, const TString& filepath) {
         const TFile file(filepath, OpenExisting | RdOnly | CloseOnExec);
-        TString data = TFileInput(file).ReadAll();
+        TUnbufferedFileInput input(file);
 
         switch (algo) {
-        case EHashAlgorithm::Md5:
-            return MD5::CalcRaw(data);
-        case EHashAlgorithm::Sha1: {
-            // TODO(trofimenkov): Better cast
-            auto d = NOpenSsl::NSha1::Calc(data);
-            return TString((const char*)(&d[0]), NOpenSsl::NSha1::DIGEST_LENGTH);
+            case EHashAlgorithm::Md5: {
+                ui8 digest[16];
+                MD5().Update(&input).Final(digest);
+                return TString(reinterpret_cast<const char*>(digest), sizeof(digest));
+            }
+            case EHashAlgorithm::Sha1:
+                return CalcShaDigest<NOpenSsl::NSha1::TCalcer>(input);
+            case EHashAlgorithm::Sha512:
+                return CalcShaDigest<NOpenSsl::NSha512::TCalcer>(input);
         }
-        case EHashAlgorithm::Sha512: {
-            auto d = NOpenSsl::NSha512::Calc(data);
-            return TString((const char*)(&d[0]), NOpenSsl::NSha512::DIGEST_LENGTH);
-        }
-        }
+        ythrow yexception() << "Unsupported hash algorithm";
     }
 
 }
