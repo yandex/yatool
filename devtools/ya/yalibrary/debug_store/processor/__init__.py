@@ -75,11 +75,9 @@ class BaseDumpItem:
     def _filter_line(self, line, keys):
         # type: (tp.Union[str, dict], tp.Sequence[str]) -> tp.Tuple[tp.Optional[str], tp.Optional[tp.Any]]
         if isinstance(line, str):
-            data = yjson.loads(six.ensure_str(line))
+            data = yjson.loads(six.ensure_str(line))  # type: dict
         else:
             data = line
-
-        data  # type: dict
 
         key = data['key']
         value = data['value']
