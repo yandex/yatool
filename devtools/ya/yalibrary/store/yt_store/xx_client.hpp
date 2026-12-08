@@ -9,6 +9,7 @@
 #include <util/folder/path.h>
 
 #include <exception>
+#include <functional>
 
 namespace NYa {
     void AtExit();
@@ -224,6 +225,11 @@ namespace NYa {
         void Prepare(TPrepareOptionsPtr options);
         bool Has(const TString& uid);
         bool TryRestore(const TString& uid, const TString& intoDir);
+
+        // Detaches one artifact and its replica clients from this prepared store.
+        // The returned operation uses the caller's cancellation, not Shutdown() on this store.
+        using TPreparedRestore = std::function<bool(const TString& intoDir, NThreading::TCancellationToken cancellation)>;
+        TPreparedRestore MakePreparedRestore(const TString& uid);
         bool Put(const TPutOptions& options);
         TPutResult PutWithOutcome(const TPutOptions& options,
                                   EPutErrorDelivery delivery = EPutErrorDelivery::ConfiguredException);

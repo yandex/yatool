@@ -818,6 +818,93 @@ namespace NYa {
             });
         }
 
+        TPreparedRestore MakePreparedRestore(const TString& uid) {
+            return CheckDisabledAndDisableOnError(TPreparedRestore{}, [&]() -> TPreparedRestore {
+                struct TSource {
+                    TReplica Replica;
+                    TYtStoreReader::TPreparedMeta Metadata;
+                };
+                TVector<TSource> sources;
+                TVector<const TYtStoreReader*> pendingReaders;
+                const auto prepared = PrepareControl_.GetValue();
+                for (const auto& reader : prepared->Readers) {
+                    if (auto row = reader->CopyMetaByUid(uid)) {
+                        sources.push_back({reader->ClusterInfo(), {.Row = std::move(row)}});
+                    } else {
+                        pendingReaders.push_back(reader.get());
+                    }
+                }
+                if (sources.empty()) {
+                    return {};
+                }
+                // A ready hit keeps its normal fast path. For fallback, observe only
+                // this UID from metadata reads already started on other replicas.
+                for (const auto* reader : pendingReaders) {
+                    auto metadata = reader->WatchMetaByUid(uid);
+                    if (metadata.Row || !metadata.Pending.empty()) {
+                        sources.push_back({reader->ClusterInfo(), std::move(metadata)});
+                    }
+                }
+                return [uid, sources = std::move(sources), retryTimeLimit = RetryTimeLimit_](
+                           const TString& intoDir, NThreading::TCancellationToken cancellation) {
+                    auto retrier = std::make_shared<TYtErrorRetrier>(cancellation, cancellation, retryTimeLimit);
+                    const auto restore = [&](const TSource& source, const NYT::TNode& row) {
+                        retrier->ThrowIfCancelled();
+                        TYtStoreReader reader(nullptr, source.Replica, retrier);
+                        try {
+                            return static_cast<bool>(reader.TryRestore(uid, row, intoDir));
+                        } catch (const TYtStoreFatalError&) {
+                            throw;
+                        } catch (...) {
+                            retrier->ThrowIfCancelled();
+                            return false;
+                        }
+                    };
+                    const auto tryReady = [&](const TSource& source) -> std::optional<bool> {
+                        if (const auto* row = source.Metadata.GetReadyRow()) {
+                            return restore(source, *row);
+                        }
+                        // A UID projection may still be queued after the row is published.
+                        // Copy the row if the reader is still live, then release it before any I/O.
+                        if (auto row = source.Metadata.CopyLiveRow(uid)) {
+                            return restore(source, *row);
+                        }
+                        return std::nullopt;
+                    };
+                    TVector<const TSource*> pending;
+                    for (const auto& source : sources) {
+                        if (const auto attempt = tryReady(source)) {
+                            if (*attempt) {
+                                return true;
+                            }
+                        } else {
+                            pending.push_back(&source);
+                        }
+                    }
+                    // Downloads may have given additional replicas time to finish.
+                    // Retry the skipped replicas without waiting for metadata.
+                    while (!pending.empty()) {
+                        bool attempted = false;
+                        for (auto it = pending.begin(); it != pending.end();) {
+                            if (const auto attempt = tryReady(**it)) {
+                                if (*attempt) {
+                                    return true;
+                                }
+                                it = pending.erase(it);
+                                attempted = true;
+                            } else {
+                                ++it;
+                            }
+                        }
+                        if (!attempted) {
+                            break;
+                        }
+                    }
+                    return false;
+                };
+            });
+        }
+
         bool TryRestore(const TString& uid, const TString& intoDir) {
             return CheckDisabledAndDisableOnError(false, [&] {
                 TPrepareResultPtr prepareResultPtr = PrepareControl_.GetValue();
@@ -1717,6 +1804,34 @@ namespace NYa {
             {
             }
 
+            struct TPreparedMeta {
+                std::optional<NYT::TNode> Row;
+                TVector<NThreading::TFuture<std::optional<NYT::TNode>>> Pending;
+                std::weak_ptr<const TYtStoreReader> LiveReader;
+
+                std::optional<NYT::TNode> CopyLiveRow(const TString& uid) const {
+                    if (const auto reader = LiveReader.lock()) {
+                        return reader->CopyMetaByUid(uid);
+                    }
+                    return std::nullopt;
+                }
+
+                const NYT::TNode* GetReadyRow() const {
+                    if (Row) {
+                        return &*Row;
+                    }
+                    for (const auto& row : Pending) {
+                        if (row.HasValue()) {
+                            const auto& value = row.GetValueSync();
+                            if (value) {
+                                return &*value;
+                            }
+                        }
+                    }
+                    return nullptr;
+                }
+            };
+
             NThreading::TFuture<TPtr> LoadMetaData(TAdaptiveThreadPool& threadPool, TConfigureResultPtr config, TPrepareOptionsPtr options) {
                 with_lock(MetaLock_) {
                     Y_ENSURE(!Meta_, "Metadata is already loaded");
@@ -1732,13 +1847,14 @@ namespace NYa {
                 }
 
                 auto promise = NThreading::NewPromise<TPtr>();
+                MetadataLoads_.push_back(promise.GetFuture().IgnoreResult());
                 threadPool.SafeAddFunc([selfPtr = shared_from_this(), loadingColumns, version=config->Version, options, promise] {
                     selfPtr->DoLoadMetaDataByUid(loadingColumns, version, options, promise);
                 });
                 if (config->Version >= 3 && options->ContentUidsEnabled) {
-                    threadPool.SafeAddFunc([selfPtr = shared_from_this(), loadingColumns, options] {
+                    MetadataLoads_.push_back(NThreading::Async([selfPtr = shared_from_this(), loadingColumns, options] {
                         selfPtr->DoLoadMetaDataBySelfUid(loadingColumns, options);
-                    });
+                    }, threadPool));
                 }
                 return promise.GetFuture();
             }
@@ -1769,6 +1885,37 @@ namespace NYa {
                 }
             }
 
+            std::optional<NYT::TNode> CopyMetaByUid(const TString& uid) const {
+                if (Disabled()) {
+                    return {};
+                }
+                with_lock (MetaLock_) {
+                    if (Meta_) {
+                        if (const auto* row = Meta_->FindPtr(uid)) {
+                            return *row;
+                        }
+                    }
+                }
+                return {};
+            }
+
+            TPreparedMeta WatchMetaByUid(const TString& uid) const {
+                TPreparedMeta metadata{.LiveReader = weak_from_this()};
+                for (const auto& load : MetadataLoads_) {
+                    if (!load.IsReady()) {
+                        // Only the projected row is retained by the restore operation.
+                        // A pending metadata worker owns the reader while running this callback.
+                        metadata.Pending.push_back(load.Apply([reader = weak_from_this(), uid](const auto&) -> std::optional<NYT::TNode> {
+                            const auto source = reader.lock();
+                            return source ? source->CopyMetaByUid(uid) : std::nullopt;
+                        }));
+                    }
+                }
+                // A load may have finished between the first snapshot and subscribing.
+                metadata.Row = CopyMetaByUid(uid);
+                return metadata;
+            }
+
             const TReplica& ClusterInfo() const {
                 return Cluster_;
             }
@@ -1786,17 +1933,20 @@ namespace NYa {
                 if (!meta) {
                     return {};
                 }
+                return TryRestore(uid, *meta, intoDir);
+            }
 
+            std::optional<TTryRestoreResult> TryRestore(const TString& uid, const NYT::TNode& meta, const TString& intoDir) {
                 try {
                     auto startTime = TInstant::Now();
-                    auto codec = SafeChildAs<TString>(*meta, "codec");
+                    auto codec = SafeChildAs<TString>(meta, "codec");
                     if (codec == NO_DATA_CODEC) {
                         ythrow yexception() << "can't restore data with service codec '" << NO_DATA_CODEC << "'";
                     }
 
-                    TString hash = SafeChildAs<TString>(*meta, "hash");
-                    ui64 chunksCount = SafeChildAs<ui64>(*meta, "chunks_count");
-                    ui64 dataSize = SafeChildAs<ui64>(*meta, "data_size");
+                    TString hash = SafeChildAs<TString>(meta, "hash");
+                    ui64 chunksCount = SafeChildAs<ui64>(meta, "chunks_count");
+                    ui64 dataSize = SafeChildAs<ui64>(meta, "data_size");
                     if (hash.empty() || !chunksCount || !dataSize) {
                         ythrow yexception() << "malformed metadata for uid";
                     }
@@ -1837,14 +1987,14 @@ namespace NYa {
                     }
                     std::size_t decodedSize = decoder ? decoder->DecodedSize() : dataSize;
 
-                    DEBUG_LOG << "Try restore " <<  uid << " from YT (" << ReaderName() << ") completed. Successfully restored " <<  meta->ChildAsString("name")
-                        << " in " << (TInstant::Now() - startTime).SecondsFloat() << "s"
-                        << ", size=" << HumanReadableSize(dataSize, ESizeFormat::SF_BYTES) << " / " << HumanReadableSize(decodedSize, ESizeFormat::SF_BYTES);
+                    DEBUG_LOG << "Try restore " << uid << " from YT (" << ReaderName() << ") completed. Successfully restored " << meta.ChildAsString("name")
+                              << " in " << (TInstant::Now() - startTime).SecondsFloat() << "s"
+                              << ", size=" << HumanReadableSize(dataSize, ESizeFormat::SF_BYTES) << " / " << HumanReadableSize(decodedSize, ESizeFormat::SF_BYTES);
 
                     return TTryRestoreResult{
                         .DataSize = dataSize,
                         .DecodedSize = decodedSize,
-                        .GetByCuid = meta->HasKey("cuid") && SafeChildAs<TString>(*meta, "cuid") == uid && meta->ChildAsString("uid") != uid,
+                        .GetByCuid = meta.HasKey("cuid") && SafeChildAs<TString>(meta, "cuid") == uid && meta.ChildAsString("uid") != uid,
                     };
                 } catch (yexception& e) {
                     DEBUG_LOG << "Try restore " << uid <<" from YT (" << ReaderName() << ") failed: " << e.what();
@@ -1981,6 +2131,7 @@ namespace NYa {
             TReplica Cluster_;
             TYtErrorRetrierPtr RetrierPtr_;
             std::atomic_bool Disabled_{};
+            TVector<NThreading::TFuture<void>> MetadataLoads_;
             std::optional<TMetaData> Meta_{};
             mutable TAdaptiveLock MetaLock_{};
         };
@@ -2958,6 +3109,10 @@ namespace NYa {
 
     bool TYtStore::Has(const TString& uid) {
         return Impl_->Has(uid);
+    }
+
+    TYtStore::TPreparedRestore TYtStore::MakePreparedRestore(const TString& uid) {
+        return Impl_->MakePreparedRestore(uid);
     }
 
     bool TYtStore::TryRestore(const TString& uid, const TString& intoDir) {
