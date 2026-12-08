@@ -144,7 +144,9 @@ class EvlogWriter(BaseEvlogWriter):
             else:
                 return zstd.ZstdCompressor(level=1).stream_writer(open(filepath, 'w'))
 
-        return open(filepath, 'w')
+        # A live reader must see a sparse event even if the producer stops writing immediately after it.
+        buffering = 1 if os.environ.get('YA_EVLOG_LINE_BUFFERED') == '1' else -1
+        return open(filepath, 'w', buffering)
 
     @classmethod
     def _get_replacements(cls, replacements):
