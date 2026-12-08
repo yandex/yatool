@@ -2409,6 +2409,8 @@ class YaMake:
             if 'executor' in event:
                 event.setdefault('outcome', 'error')
                 try:
+                    # Heaters consume evlog without depending on Snowden delivery or reporting filters.
+                    self.app_ctx.dump_debug[ReportTypes.BUILD_RUNNER] = event.copy()
                     telemetry.report(ReportTypes.BUILD_RUNNER, event)
                 except Exception:
                     logger.debug('Cannot report build runner', exc_info=True)
