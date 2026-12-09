@@ -1767,6 +1767,25 @@ def do_dump_input(params, arcadia_root, output):
                     string = string.replace(key, str(val))
         return string
 
+    def dump_excludes(patterns, formatters):
+        # The package validator can warn and continue on malformed descriptors.
+        if not isinstance(patterns, list) or not all(isinstance(pattern, str) for pattern in patterns):
+            return []
+        resolved = []
+        for pattern in patterns:
+            try:
+                expanded = pattern.format(**formatters)
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+                logger.debug("Skipping unresolved package input exclusion %r", pattern)
+                continue
+            pattern_path = expanded.removeprefix(package.source.GLOB_PREFIX)
+            drive, tail = os.path.splitdrive(pattern_path)
+            if drive or tail.startswith((os.sep, os.altsep or os.sep)):
+                logger.debug("Skipping absolute package input exclusion %r", expanded)
+                continue
+            resolved.append(expanded)
+        return resolved
+
     result = {}
     for package_file in params.packages:
         if not package_file.startswith(arcadia_root):
@@ -1802,14 +1821,16 @@ def do_dump_input(params, arcadia_root, output):
                 if "path" in item:
                     item["path"] = safe_format(item["path"], formatters)
                 outputs_section.append(item)
-            if data.get("source", {}).get("type") == 'ARCADIA':
+            source = data.get("source", {})
+            if source.get("type") in ('ARCADIA', 'RELATIVE'):
+                root = package_context.package_root if source['type'] == 'RELATIVE' else None
                 for path in _do_dump_input_arcadia(
-                    arcadia_root, None, data["source"].get("path"), data["source"].get("files")
-                ):
-                    arcadia_section.add(safe_format(path, formatters))
-            if data.get("source", {}).get("type") == 'RELATIVE':
-                for path in _do_dump_input_arcadia(
-                    arcadia_root, package_context.package_root, data["source"].get("path"), data["source"].get("files")
+                    arcadia_root,
+                    root,
+                    source.get("path"),
+                    source.get("files"),
+                    exclude=dump_excludes(source.get("exclude"), formatters),
+                    keep_symlinks=source['type'] == 'RELATIVE' and source.get('symlinks', False),
                 ):
                     arcadia_section.add(safe_format(path, formatters))
             if data.get("source", {}).get("type") == 'SANDBOX_RESOURCE':
@@ -1844,7 +1865,35 @@ def _do_dump_input_build(build_info, params):
             yield platform_key, t
 
 
-def _do_dump_input_arcadia(arcadia_root, root, path, files):
+def _match_selected_excludes(root, selected, patterns, keep_symlinks):
+    candidates = set()
+    for path in selected:
+        while path and path not in candidates:
+            candidates.add(path)
+            path = os.path.dirname(path)
+
+    # Copied files materialize parent directories, even if a glob found them through a symlink.
+    links = {path for path in selected if os.path.islink(os.path.join(root, path))} if keep_symlinks else set()
+    all_paths = [os.path.join(root, path) for path in candidates]
+    if not links:
+        return package.source.fiter_paths(root, all_paths, patterns)
+
+    common_paths = []
+    for path in candidates:
+        parent = os.path.dirname(path)
+        while parent and parent not in links:
+            parent = os.path.dirname(parent)
+        if not parent:
+            common_paths.append(os.path.join(root, path))
+
+    glob_patterns = [pattern for pattern in patterns if pattern.startswith(package.source.GLOB_PREFIX)]
+    common_patterns = [pattern for pattern in patterns if not pattern.startswith(package.source.GLOB_PREFIX)]
+    return package.source.fiter_paths(root, common_paths, common_patterns) + package.source.fiter_paths(
+        root, all_paths, glob_patterns
+    )
+
+
+def _do_dump_input_arcadia(arcadia_root, root, path, files, *, exclude=(), keep_symlinks=False):
     def list_dir(d):
         for r, _, files_list in os.walk(d):
             for f in files_list:
@@ -1859,8 +1908,26 @@ def _do_dump_input_arcadia(arcadia_root, root, path, files):
         yield path
     if os.path.isdir(abs_path):
         if files:
-            for f, _ in package.source.filter_files(abs_path, files):
-                yield os.path.normpath(os.path.join(path, f))
+            selected = [f for f, _ in package.source.filter_files(abs_path, files)]
         else:
-            for f in list_dir(abs_path):
-                yield os.path.normpath(os.path.join(path, f))
+            selected = list_dir(abs_path)
+        excluded = set()
+        if exclude:
+            try:
+                if files:
+                    matches = _match_selected_excludes(abs_path, selected, exclude, keep_symlinks)
+                else:
+                    matches = package.source.filter_files(abs_path, exclude, follow_glob_symlinks=False)
+            except OSError as error:
+                logger.warning("Cannot apply package input exclusions to %s: %s", path, error)
+            else:
+                excluded = {f for f, _ in matches}
+        for f in selected:
+            if excluded:
+                # Excluding a directory also excludes every descendant.
+                parent = f
+                while parent and parent not in excluded:
+                    parent = os.path.dirname(parent)
+                if parent:
+                    continue
+            yield os.path.normpath(os.path.join(path, f))

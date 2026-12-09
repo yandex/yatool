@@ -31,17 +31,20 @@ class YaPackageSourceException(Exception):
     mute = True
 
 
-def filter_files(path, patterns):
+def filter_files(path, patterns, *, follow_glob_symlinks=True):
     """
-    glob patterns discover files inside the symlink to the directory, but common patterns do not
+    glob patterns can discover files inside directory symlinks, but common patterns do not
     :param path: path to the directory to be discovered for items
     :param patterns: list of glob and common patterns
+    :param follow_glob_symlinks: whether glob patterns descend into directory symlinks
     :return: directories, files, links with matching pattern
     """
     common_patterns = [pattern for pattern in patterns if not pattern.startswith(GLOB_PREFIX)]
-    paths_for_cp = list(_walk_path(pathlib.Path(path))) if common_patterns else []
     glob_patterns = [pattern for pattern in patterns if pattern.startswith(GLOB_PREFIX)]
-    paths_for_gp = list(pathlib.Path(path).walk()) if glob_patterns else []
+    paths_for_cp = []
+    if common_patterns or (glob_patterns and not follow_glob_symlinks):
+        paths_for_cp = list(_walk_path(pathlib.Path(path)))
+    paths_for_gp = list(pathlib.Path(path).walk()) if glob_patterns and follow_glob_symlinks else paths_for_cp
     return fiter_paths(path, paths_for_cp, common_patterns) + fiter_paths(path, paths_for_gp, glob_patterns)
 
 
