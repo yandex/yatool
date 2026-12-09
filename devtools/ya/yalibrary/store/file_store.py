@@ -24,6 +24,10 @@ class NotInCacheError(Exception):
     pass
 
 
+class CacheWriteError(Exception):
+    pass
+
+
 def hardlink(src, dst):
     try:
         fs.hardlink_or_copy(src, dst)
@@ -163,7 +167,8 @@ class Store(object):
 
 
 class FileStore(object):
-    def __init__(self, store_path):
+    def __init__(self, store_path: str, *, repair_unreadable: bool = False) -> None:
+        self._repair_unreadable = repair_unreadable
         self._store_path = store_path
         self._tray_path = os.path.join(store_path, 'tray')
 
@@ -189,9 +194,18 @@ class FileStore(object):
         # The caller holds the build cache lock and has no active writers.
         fs.remove_tree_safe(self._tray_path)
 
-    def _publish_windows_file(self, source: str, destination: str) -> None:
+    def _publish_windows_file(self, source: str, destination: str, expected_hash: str) -> None:
+        replace_unreadable = False
         if os.path.isfile(destination):
-            return
+            if not self._repair_unreadable:
+                return
+            try:
+                with open(destination, 'rb'):
+                    return
+            except FileNotFoundError:
+                pass
+            except PermissionError:
+                replace_unreadable = True
 
         fs.create_dirs(os.path.dirname(destination))
         tray_path = fs.create_dirs(self._tray_path)
@@ -203,10 +217,25 @@ class FileStore(object):
             try:
                 with os.fdopen(fd, 'wb') as staged:
                     shutil.copyfileobj(src, staged)
-                try:
-                    fs.move(staged_path, destination)
-                except FileExistsError:
-                    pass  # Another writer published this blob.
+                if replace_unreadable:
+                    # The source can change between the initial hash and this copy.
+                    # Never replace a shared blob with bytes belonging to another key.
+                    staged_hash, _ = hashing.git_like_hash_with_size(staged_path)
+                    if staged_hash != expected_hash:
+                        raise CacheWriteError(f'Source changed while repairing cache blob {destination}')
+                    # Publish a complete readable file without unlinking a shared blob.
+                    # A concurrent same-hash replacement has equivalent content and ACLs.
+                    try:
+                        os.replace(staged_path, destination)
+                    except PermissionError as error:
+                        # An open handle or ACL can prevent replacement. Let the UID
+                        # store skip publication instead of indexing an unreadable blob.
+                        raise CacheWriteError(f'Cannot replace unreadable cache blob {destination}') from error
+                else:
+                    try:
+                        fs.move(staged_path, destination)
+                    except FileExistsError:
+                        pass  # Another writer published this blob.
             finally:
                 fs.ensure_removed(staged_path)
 
@@ -222,7 +251,7 @@ class FileStore(object):
         in_store_path = self.__find_path(new_hash)
 
         if os.name == 'nt' and not os.path.islink(file_path):
-            self._publish_windows_file(file_path, in_store_path)
+            self._publish_windows_file(source=file_path, destination=in_store_path, expected_hash=new_hash)
             return new_hash, new_size
 
         try:

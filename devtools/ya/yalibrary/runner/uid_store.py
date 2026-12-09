@@ -7,6 +7,7 @@ import collections
 import six
 
 import exts.fs
+from library.python import windows
 
 from yalibrary.store import file_store
 import yalibrary.runner.fs
@@ -38,20 +39,26 @@ class UidStoreItemInfo(object):
 
 
 class UidStore(object):
-    def __init__(self, store_path):
+    def __init__(self, store_path: str, *, repair_unreadable: bool = False) -> None:
+        self._repair_unreadable = repair_unreadable
         self._store_path = store_path
         store_path = os.path.join(store_path, 'v1')
 
         exts.fs.create_dirs(store_path)
 
-        self._file_store = file_store.FileStore(store_path)
+        self._file_store = file_store.FileStore(store_path, repair_unreadable=repair_unreadable)
         self._lru_store = lru_store.LruStore(store_path)
 
     def put(self, uid, root_dir, files, codec=None, is_result=False):
         root_dir = os.path.abspath(root_dir)
         files = [os.path.abspath(x) for x in files]
 
-        kv = dict((_strip_path(root_dir, x), self._file_store.add_file(x)[0]) for x in files)
+        try:
+            kv = dict((_strip_path(root_dir, x), self._file_store.add_file(x)[0]) for x in files)
+        except file_store.CacheWriteError:
+            # Do not publish a UID referring to a blob that remains unreadable.
+            logger.warning('Cannot publish uid %s into the local cache', uid, exc_info=True)
+            return
         self._lru_store.put(uid, kv, time.time())
 
     def touch(self, uid):
@@ -77,6 +84,11 @@ class UidStore(object):
                 f_path = os.path.join(into_dir, rel_path)
                 cache_path = self._file_store.get(file_hash)
 
+                if self._repair_unreadable and windows.on_win() and not os.path.islink(cache_path):
+                    # A Windows hardlink can succeed even when the file denies reading.
+                    # Only verify here: a reader must not delete a newer publication.
+                    with open(cache_path, 'rb'):
+                        pass
                 yalibrary.runner.fs.make_clone_or_hardlink(cache_path, f_path, prefer_clone=True)
                 ret.append(f_path)
         except (file_store.NotInCacheError, OSError) as e:

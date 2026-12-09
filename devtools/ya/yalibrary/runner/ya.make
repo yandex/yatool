@@ -38,6 +38,7 @@ PEERDIR(
     devtools/ya/yalibrary/term
     devtools/ya/yalibrary/worker_threads
     library/python/reservoir_sampling
+    library/python/windows
 )
 
 IF (OS_LINUX)

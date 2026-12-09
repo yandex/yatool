@@ -492,7 +492,9 @@ class CacheFactory:
 
     def get_local_cache_instance(self, garbage_dir):
         if windows.on_win():
-            return uid_store.UidStore(os.path.join(garbage_dir, 'cache', CACHE_GENERATION))
+            # Execution can rebuild a cache miss. Other UidStore consumers, including
+            # test-status history, retain their existing error semantics.
+            return uid_store.UidStore(os.path.join(garbage_dir, 'cache', CACHE_GENERATION), repair_unreadable=True)
 
         if getattr(self._opts, 'build_cache', False):
             from yalibrary.toolscache import ACCache, buildcache_enabled
