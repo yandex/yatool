@@ -132,14 +132,56 @@ class BuildRoot(object):
         return dir_output_files
 
     @property
+    def empty_dir_outputs(self) -> list[str]:
+        """Return empty directory results, including entries restored only as cache metadata."""
+        if not self._dir_outputs:
+            return []
+        metadata = os.path.join(self.path, EMPTY_DIR_OUTPUTS_META)
+        if not os.path.isfile(metadata):
+            return []
+        with open(metadata) as stream:
+            directories = json.load(stream)
+        if not isinstance(directories, list) or not all(isinstance(directory, str) for directory in directories):
+            raise ValueError(f'Invalid empty-directory output metadata in {metadata}')
+        roots = [os.path.normpath(root) for root in self._dir_outputs]
+        results: list[str] = []
+        for directory in directories:
+            candidate = os.path.normpath(os.path.join(self.path, directory))
+            if not any(candidate == root or candidate.startswith(root + os.sep) for root in roots):
+                continue
+            if os.path.lexists(candidate) and (
+                os.path.islink(candidate) or not os.path.isdir(candidate) or os.listdir(candidate)
+            ):
+                # Materialized results take precedence over a stale empty-directory sidecar.
+                continue
+            results.append(os.path.join('$(BUILD_ROOT)', directory))
+        return results
+
+    @property
     def raw_output(self):
         return self._original_outputs
 
     @property
     def result_output(self):
-        for x in self._original_outputs:
-            if not x.endswith((CONTENT_HASH_FILE_NAME, EMPTY_DIR_OUTPUTS_META, OUTPUT_DIGESTS_FILE_NAME)):
-                yield x
+        return (output for output in self._original_outputs if self._is_result_file(output))
+
+    @staticmethod
+    def _is_result_file(output):
+        return not output.endswith((CONTENT_HASH_FILE_NAME, EMPTY_DIR_OUTPUTS_META, OUTPUT_DIGESTS_FILE_NAME))
+
+    def snapshot_result_output(self):
+        # A restore can materialize files without registering them in output.
+        # Build a publication-only list, leaving cache and digest inputs intact.
+        outputs = {os.path.normpath(output): output for output in self.result_output}
+        for path in self.dir_outputs_files:
+            if not self._is_result_file(path):
+                continue
+            relative = os.path.relpath(path, self.path)
+            if relative == os.pardir or relative.startswith(os.pardir + os.sep):
+                continue
+            output = os.path.join('$(BUILD_ROOT)', relative)
+            outputs.setdefault(os.path.normpath(output), output)
+        return outputs.values()
 
     @property
     def output(self):
@@ -417,6 +459,9 @@ class BuildRoot(object):
                 if x.endswith(EMPTY_DIR_OUTPUTS_META):
                     # We need to restore empty dirs file structure for dir outputs
                     self.create_empty_dirs(into, x)
+                    # Metadata belongs to its producer. The consumer regenerates
+                    # metadata for its own directory outputs after execution.
+                    continue
                 if x.endswith(CONTENT_HASH_FILE_NAME) or x.endswith(OUTPUT_DIGESTS_FILE_NAME):
                     # We don't need to copy file with hash info
                     continue

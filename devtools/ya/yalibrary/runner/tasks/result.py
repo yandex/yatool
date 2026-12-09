@@ -1,4 +1,5 @@
 import os
+import functools
 import sys
 import logging
 import typing
@@ -6,11 +7,13 @@ from collections.abc import Callable
 
 from devtools.ya.build.graph_description import GraphNodeUid
 from exts.fs import get_file_size
+import exts.fs
 from library.python.windows import on_win, RETRIABLE_FILE_ERRORS
 import exts.archive
 
 import yalibrary.worker_threads as worker_threads
 import yalibrary.runner.fs
+from yalibrary.runner.result_store import DIRECTORY_FLAGS
 
 from yalibrary.runner.tasks.enums import WorkerPoolType
 
@@ -129,6 +132,61 @@ class ResultNodeTask(object):
             and not any([path.endswith(x) for x in add_result])
         ) or any([path.endswith(x) for x in suppress_outputs])
 
+    # exts.fs.ensure_removed and shutil.rmtree remove whole trees. A result
+    # snapshot must retain suppressed paths at any depth, so inspect each entry.
+    # On POSIX the same walk uses directory descriptors to avoid following links.
+    def _prepare_directory(self, path: str, result_path: str) -> None:
+        """Remove previous results while leaving explicitly suppressed paths untouched."""
+        exts.fs.create_dirs(path)
+        with os.scandir(path) as entries:
+            for entry in entries:
+                child_result_path = os.path.join(result_path, entry.name)
+                if self._is_suppressed_output(child_result_path):
+                    continue
+                if os.path.isjunction(entry.path):
+                    os.rmdir(entry.path)
+                elif entry.is_dir(follow_symlinks=False):
+                    self._prepare_directory(entry.path, child_result_path)
+                    if not os.listdir(entry.path):
+                        os.rmdir(entry.path)
+                else:
+                    exts.fs.ensure_removed(entry.path)
+
+    def _reset_directory(self, directory_fd: int, result_path: str) -> None:
+        with os.scandir(directory_fd) as entries:
+            for entry in entries:
+                child_result_path = os.path.join(result_path, entry.name)
+                if self._is_suppressed_output(child_result_path):
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    child_fd = os.open(entry.name, DIRECTORY_FLAGS, dir_fd=directory_fd)
+                    try:
+                        self._reset_directory(child_fd, child_result_path)
+                        if not os.listdir(child_fd):
+                            os.rmdir(entry.name, dir_fd=directory_fd)
+                    finally:
+                        os.close(child_fd)
+                else:
+                    os.unlink(entry.name, dir_fd=directory_fd)
+
+    def _make_directory_output(
+        self,
+        _built: str,
+        output: str,
+        _tared: bool,
+        *,
+        result_path: str,
+        replace_snapshot: bool,
+        directory_fd: int | None = None,
+    ) -> None:
+        if directory_fd is not None:
+            if replace_snapshot:
+                self._reset_directory(directory_fd, result_path)
+        elif replace_snapshot:
+            self._prepare_directory(output, result_path)
+        else:
+            exts.fs.create_dirs(output)
+
     def _process_output(
         self,
         output: str,
@@ -162,12 +220,30 @@ class ResultNodeTask(object):
             legacy_lib_dir=legacy_lib_dir,
         )
 
+    def _process_directory(
+        self, output: str, pat: "yalibrary.runner.patterns.Patterns", *, replace_snapshot: bool = True
+    ) -> bool:
+        if not output.startswith('$(B'):
+            return False
+
+        built = pat.fill(output)
+        path = pat.fill(output.replace('$(BUILD_ROOT)', ''))
+        return self._publish_result(
+            built,
+            path,
+            action=functools.partial(self._make_directory_output, result_path=path, replace_snapshot=replace_snapshot),
+            directory=True,
+            replace_snapshot=replace_snapshot,
+        )
+
     def _publish_result(
         self,
         built: str,
         path: str,
         *,
         action: Callable[[str, str, bool], None],
+        directory: bool = False,
+        replace_snapshot: bool = False,
         tared_kind: int = TARED_NONE,
         legacy_install: bool = False,
         legacy_bin_dir: bool = False,
@@ -184,27 +260,37 @@ class ResultNodeTask(object):
         if not self._is_suppressed_output(path):
             # Persistent output on demand
             if self._need_output:
-                result['artifact'] = self._wrap_os_error(
-                    self._output_result.put,
-                    built,
-                    path,
-                    action=action,
-                    forced_existing_dir_removal=tared,
-                    tared=tared,
-                    tared_nodir=tared_nodir,
-                )
+                if directory:
+                    result['artifact'] = self._output_result.put_directory(
+                        built, path, target_action=action, replace_existing=replace_snapshot
+                    )
+                else:
+                    result['artifact'] = self._wrap_os_error(
+                        self._output_result.put,
+                        built,
+                        path,
+                        action=action,
+                        forced_existing_dir_removal=tared,
+                        tared=tared,
+                        tared_nodir=tared_nodir,
+                    )
 
             # Output for symlinks
             if self._need_symlinks:
-                result['symlink'] = self._wrap_os_error(
-                    self._symlink_result.put,
-                    built,
-                    path,
-                    target_action=action,
-                    forced_existing_dir_removal=tared,
-                    tared=tared,
-                    tared_nodir=tared_nodir,
-                )
+                if directory:
+                    result['symlink'] = self._symlink_result.put_directory(
+                        built, path, target_action=action, replace_existing=replace_snapshot
+                    )
+                else:
+                    result['symlink'] = self._wrap_os_error(
+                        self._symlink_result.put,
+                        built,
+                        path,
+                        target_action=action,
+                        forced_existing_dir_removal=tared,
+                        tared=tared,
+                        tared_nodir=tared_nodir,
+                    )
 
             if legacy_install:
                 self._wrap_os_error(
@@ -251,7 +337,26 @@ class ResultNodeTask(object):
                 legacy_bin_dir = bin_target and self._ctx.opts.generate_bin_dir
                 legacy_lib_dir = so_target and self._ctx.opts.generate_lib_dir
 
-                for o in x.build_root.result_output:
+                # A directory result is a snapshot. Reset its destination before
+                # copying files, so artifacts removed by the next run cannot survive.
+                # Archive-backed hints already reset their tree during extraction.
+                replace_snapshot = (
+                    bool(self._node.dir_outputs)
+                    and not self._node.stable_dir_outputs
+                    and not any(x.build_root.dir_outputs_archive_map.values())
+                )
+                files = x.build_root.snapshot_result_output() if replace_snapshot else x.build_root.result_output
+                empty_directories = x.build_root.empty_dir_outputs
+
+                if replace_snapshot:
+                    directories = sorted(
+                        self._node.dir_outputs,
+                        key=lambda directory: len(os.path.normpath(pat.fill(directory)).split(os.sep)),
+                    )
+                    for directory in directories:
+                        self._ok &= self._process_directory(directory, pat)
+
+                for o in files:
                     if o not in self._node.tared_outputs:
                         self._ok &= self._process_output(
                             o,
@@ -264,6 +369,14 @@ class ResultNodeTask(object):
                         self._ok &= self._process_output(
                             o, pat, str_to_tared_kind(self._node.kv.get('tared_kind', 'dir'))
                         )
+
+                # File results create their parents implicitly. Empty directory
+                # outputs need the same stores and suppression rules, including
+                # cache hits where the directory exists only in metadata.
+                # The declared roots have already been reset. Stale metadata
+                # must not remove files published above.
+                for directory in empty_directories:
+                    self._ok &= self._process_directory(directory, pat, replace_snapshot=False)
 
                 x.build_root.dec()
 

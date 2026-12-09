@@ -579,20 +579,14 @@ class RunNodeTask(object):
             self._tags.append('[[bad]]FAILED[[rst]]')
 
         if self._node.dir_outputs:
-            if self._ctx.opts.dir_outputs_test_mode:
-                if not exit_code:
-                    if self._node.stable_dir_outputs:
-                        self._build_root.validate_dir_outputs()
-                    self._build_root.extract_dir_outputs()
-                if self._ctx.opts.runner_dir_outputs:
-                    self._build_root.propagate_dir_outputs()
-            else:
-                for dir_output in self._node.dir_outputs:
-                    dir_output = self._patterns.fill(dir_output)
-                    for root, dirs, files in os.walk(dir_output):
-                        root = root.replace(self._build_root.path, "$(BUILD_ROOT)")
-                        for f in files:
-                            self._build_root.add_output(os.path.join(root, f))
+            if self._ctx.opts.dir_outputs_test_mode and not exit_code:
+                if self._node.stable_dir_outputs:
+                    self._build_root.validate_dir_outputs()
+                self._build_root.extract_dir_outputs()
+            # Saved graphs can declare directory outputs even when the execution
+            # command omits the flags used at graph generation.
+            if not self._ctx.opts.dir_outputs_test_mode or self._ctx.opts.runner_dir_outputs:
+                self._build_root.propagate_dir_outputs()
 
         if self._supports_build_time_cache():
             self._ctx.build_time_cache.touch(self._node.static_uid, id=int(finish_time - start_time))

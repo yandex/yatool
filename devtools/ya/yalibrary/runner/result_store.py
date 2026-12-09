@@ -1,8 +1,10 @@
+import errno
 import logging
 import os
 import stat
 import threading
 import time
+from contextlib import ExitStack
 
 import six
 
@@ -18,6 +20,17 @@ AUX_EXT = '.link'
 
 logger = logging.getLogger(__name__)
 
+DIRECTORY_FLAGS = (
+    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    if os.open in os.supports_dir_fd and os.scandir in os.supports_fd
+    else None
+)
+_DIRECTORY_TRAVERSAL_FLAGS = (
+    DIRECTORY_FLAGS | getattr(os, 'O_SEARCH', getattr(os, 'O_PATH', os.O_RDONLY))
+    if DIRECTORY_FLAGS is not None
+    else None
+)
+
 
 class ResultStore(object):
     _LOCK = threading.Lock()
@@ -26,6 +39,7 @@ class ResultStore(object):
     def __init__(self, root):
         self.root = os.path.abspath(root)
         yalibrary.runner.fs.prepare_dir(self.root)
+        self._directory_root = os.path.realpath(self.root)
 
     def _put_with_path_transform(
         self, target, path, action, transform_path, forced_existing_dir_removal=False, tared=False
@@ -47,6 +61,74 @@ class ResultStore(object):
 
         action(target, output_path, tared)
         return output_path
+
+    def _put_directory(self, target, output_path, action, *, replace_existing):
+        relative = os.path.relpath(output_path, self.root)
+        if relative in (os.curdir, os.pardir) or relative.startswith(os.pardir + os.sep):
+            raise PermissionError(errno.EACCES, 'Directory result must be inside the result store', output_path)
+
+        if DIRECTORY_FLAGS is None:
+            # Windows has no descriptor-relative directory operations. Check
+            # each component before mutation while using the selected root.
+            if os.path.realpath(self.root) != self._directory_root:
+                raise PermissionError(errno.EACCES, 'The result store root has changed', self.root)
+            for prefix in exts.path2.path_prefixes(os.path.dirname(relative)):
+                parent = os.path.join(self.root, prefix)
+                if os.path.islink(parent) or os.path.isjunction(parent):
+                    raise PermissionError(errno.EACCES, 'Directory result has a linked parent', parent)
+            if os.path.isjunction(output_path):
+                raise PermissionError(errno.EACCES, 'Directory result is a junction', output_path)
+            if not replace_existing and os.path.lexists(output_path):
+                if os.path.islink(output_path) or not os.path.isdir(output_path):
+                    raise PermissionError(
+                        errno.EACCES, 'Cannot materialize an empty directory over a file', output_path
+                    )
+                return output_path
+            return self._put_with_path_transform(target, relative, action, transform_path=lambda p: p)
+
+        with ExitStack() as directories:
+            with self._LOCK:
+                # Resolve the selected alias once, then walk its absolute
+                # path and descendants without following any links.
+                fd = os.open(os.path.sep, _DIRECTORY_TRAVERSAL_FLAGS)
+                directories.callback(os.close, fd)
+                for component in self._directory_root.split(os.sep):
+                    if component:
+                        fd = os.open(component, _DIRECTORY_TRAVERSAL_FLAGS, dir_fd=fd)
+                        directories.callback(os.close, fd)
+                parent, name = os.path.split(relative)
+                for component in parent.split(os.sep) if parent else ():
+                    fd = self._open_output_directory(fd, component, _DIRECTORY_TRAVERSAL_FLAGS)
+                    directories.callback(os.close, fd)
+
+                if output_path in self._DESTINATIONS:
+                    return output_path
+                fd = self._open_output_directory(fd, name, DIRECTORY_FLAGS, replace_leaf=replace_existing)
+                directories.callback(os.close, fd)
+                self._DESTINATIONS.add(output_path)
+
+            action(target, output_path, False, directory_fd=fd)
+        return output_path
+
+    @staticmethod
+    def _open_output_directory(parent_fd, name, flags, *, replace_leaf=False):
+        if replace_leaf:
+            try:
+                mode = os.stat(name, dir_fd=parent_fd, follow_symlinks=False).st_mode
+                if not stat.S_ISDIR(mode):
+                    os.unlink(name, dir_fd=parent_fd)
+            except FileNotFoundError:
+                pass
+        try:
+            os.mkdir(name, dir_fd=parent_fd)
+        except FileExistsError:
+            pass
+        return os.open(name, flags, dir_fd=parent_fd)
+
+    def put_directory(self, target, path, target_action, *, replace_existing):
+        return self._put_directory(
+            target, os.path.join(self.root, self.normpath(path)), target_action, replace_existing=replace_existing
+        )
 
     def put(
         self,
@@ -124,6 +206,48 @@ class SymlinkResultStore(ResultStore):
                         f_symlink_path = os.path.join(symlink_path_dir, f)
                         self._log_link(f_path, f_symlink_path)
                         self.symlinks[os.path.join(path_dir, f)] = f_path
+        return symlink_path
+
+    def put_directory(self, target, path, target_action, *, replace_existing):
+        path = self.normpath(path)
+        symlink_path = os.path.join(self.src_root, path)
+        for prefix in exts.path2.path_prefixes(path):
+            source = os.path.join(self.src_root, prefix)
+            if not os.path.islink(source):
+                continue
+            # Reuse a subtree from the old per-file publisher only when its
+            # ancestor is the expected publication for this source path.
+            # prepare_src_dir hashes the absolute ancestor; put hashes the
+            # normalized path. Both are existing source publication layouts.
+            expected = {
+                os.path.realpath(os.path.join(self.root, self.symlinkable(candidate)))
+                for candidate in (source, self.normpath(source))
+            }
+            ancestor = os.path.realpath(source)
+            destination = os.path.realpath(symlink_path)
+            owned_path = os.path.normpath(os.path.join(ancestor, os.path.relpath(symlink_path, source)))
+            if (
+                ancestor not in expected
+                or not exts.path2.path_startswith(ancestor, os.path.realpath(self.root))
+                or destination != owned_path
+            ):
+                break
+            self._put_directory(
+                target,
+                os.path.join(self.root, os.path.relpath(destination, os.path.realpath(self.root))),
+                target_action,
+                replace_existing=replace_existing,
+            )
+            # The ancestor already owns the source link and its .link record.
+            return symlink_path
+        publication = self._put_directory(
+            target,
+            os.path.join(self.root, self.symlinkable(self.normpath(symlink_path))),
+            target_action,
+            replace_existing=replace_existing,
+        )
+        self._log_link(publication, symlink_path)
+        self.symlinks[path] = publication
         return symlink_path
 
     def symlinkable(self, symlink_path):
