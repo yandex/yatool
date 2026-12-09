@@ -33,6 +33,7 @@ from devtools.ya.yalibrary.runner.diagnostics import result_source as result_sou
 if tp.TYPE_CHECKING:
     from yalibrary.runner.build_root import BuildRoot  # noqa
 from yalibrary.runner.tasks.enums import WorkerPoolType
+from yalibrary.runner.tasks.resource import PrepareResource
 from yalibrary.runner.timeline_store import DetailedTimelineStore, DetailedStages
 
 logger = logging.getLogger(__name__)
@@ -655,6 +656,7 @@ class RunNodeTask(object):
 
             if not cached_by_content_uid:
                 builded_deps_uids = set()
+                failed_resources = []
                 inputs = None
                 if self._node.kv and self._node.kv.get('selective_inputs') == 'yes':
                     inputs = set(self._node.inputs or ())
@@ -667,11 +669,20 @@ class RunNodeTask(object):
                             self._node.uid, [px.uid if hasattr(px, 'uid') else str(px) for px in deps]
                         )
                         builded_deps_uids.add(x.uid)
+                    elif isinstance(x, PrepareResource) and x.fetch_error is not None:
+                        failed_resources.append((x.uri, x.fetch_error))
 
                 if builded_deps_uids != set(self._node.deps) and not self._node.ignore_broken_dependencies:
                     have_broken = True
                     err_msg = 'can not build one or more deps: ' + ', '.join(
                         map(six.ensure_str, set(self._node.deps) - builded_deps_uids)
+                    )
+
+                # Like DistBuild: do not run a node whose resource was not fetched (it matters with --keep-going).
+                if not have_broken and failed_resources:
+                    have_broken = True
+                    err_msg = 'can not fetch one or more resources:\n' + '\n'.join(
+                        '{}: {}'.format(uri, error) for uri, error in sorted(failed_resources)
                     )
 
         self._execution_log[self._node.uid] = {}

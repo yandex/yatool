@@ -55,6 +55,7 @@ class PrepareResource(object):
 
         self._progress_info = progress_info_lib.ProgressInfo()
         self._error = None
+        self._fetch_error = None
         self._exit_code = 0
         self._resource_root = resource_root
         self._execution_log = execution_log
@@ -85,6 +86,16 @@ class PrepareResource(object):
     @property
     def exit_code(self):
         return self._exit_code
+
+    @property
+    def uri(self):
+        return self._uri_description['uri']
+
+    @property
+    def fetch_error(self):
+        # type: () -> str | None
+        """Why the resource was not fetched, or None if it was fetched."""
+        return self._fetch_error
 
     @staticmethod
     def dep_resources(ctx, x):
@@ -139,6 +150,7 @@ class PrepareResource(object):
                 else 1
             )
 
+            self._fetch_error = str(e) or type(e).__name__
             self._ctx.fast_fail()
 
             self._error = '[[bad]]ERROR[[rst]]: ' + str(e)
