@@ -21,6 +21,7 @@
 #include <library/cpp/json/json_writer.h>
 #include <library/cpp/protobuf/json/proto2json.h>
 
+#include <utility>
 
 TAtomic eventlogFrameCounter = 0;
 
@@ -315,6 +316,15 @@ TSelfFlushLogFrame::~TSelfFlushLogFrame() {
 IEventLog::~IEventLog() {
 }
 
+void IEventLog::WriteFrame(const TBuffer& buffer,
+                           TEventTimestamp startTimestamp,
+                           TEventTimestamp endTimestamp,
+                           TWriteFrameCallbackPtr writeFrameCallback,
+                           TLogRecord::TMetaFlags metaFlags) {
+    TBuffer bufferCopy = buffer;
+    WriteFrame(bufferCopy, startTimestamp, endTimestamp, std::move(writeFrameCallback), std::move(metaFlags));
+}
+
 static THolder<TLogBackend> ConstructBackend(const TString& fileName, const TEventLogBackendOptions& backendOpts) {
     try {
         THolder<TLogBackend> backend;
@@ -423,13 +433,19 @@ void TEventLog::WriteFrame(TBuffer& buffer,
                            TEventTimestamp endTimestamp,
                            TWriteFrameCallbackPtr writeFrameCallback,
                            TLogRecord::TMetaFlags metaFlags) {
+    WriteFrame(std::as_const(buffer), startTimestamp, endTimestamp, std::move(writeFrameCallback), std::move(metaFlags));
+}
+
+void TEventLog::WriteFrame(const TBuffer& buffer,
+                           TEventTimestamp startTimestamp,
+                           TEventTimestamp endTimestamp,
+                           TWriteFrameCallbackPtr writeFrameCallback,
+                           TLogRecord::TMetaFlags metaFlags) {
     Y_ENSURE(LogFormat_ == COMPRESSED_LOG_FORMAT_V4 || LogFormat_ == COMPRESSED_LOG_FORMAT_V5 || LogFormat_ == UNCOMPRESSED_LOG_FORMAT);
 
-    TBuffer& b1 = buffer;
-
-    size_t maxCompressedLength = (LogFormat_ == UNCOMPRESSED_LOG_FORMAT)  ? b1.Size() :
-                                 (LogFormat_ == COMPRESSED_LOG_FORMAT_V4) ? b1.Size() + 256
-                                                                          : ZstdCodec_->MaxCompressedLength(b1);
+    size_t maxCompressedLength = (LogFormat_ == UNCOMPRESSED_LOG_FORMAT)  ? buffer.Size() :
+                                 (LogFormat_ == COMPRESSED_LOG_FORMAT_V4) ? buffer.Size() + 256
+                                                                          : ZstdCodec_->MaxCompressedLength(buffer);
 
     // Reserve enough memory to minimize reallocs
     TBufferOutput outbuf(sizeof(TFrameHeaderData) + maxCompressedLength);
@@ -442,7 +458,7 @@ void TEventLog::WriteFrame(TBuffer& buffer,
         memcpy(hdr.SyncField, COMPRESSED_LOG_FRAME_SYNC_DATA.data(), COMPRESSED_LOG_FRAME_SYNC_DATA.size());
         hdr.Header.Format = (LogFormat_ << 24) | (ContentFormat_ & 0xffffff);
         hdr.Header.FrameId = GenerateFrameId();
-        hdr.HeaderEx.UncompressedDatalen = (ui32)b1.Size();
+        hdr.HeaderEx.UncompressedDatalen = (ui32)buffer.Size();
         hdr.HeaderEx.StartTimestamp = startTimestamp;
         hdr.HeaderEx.EndTimestamp = endTimestamp;
         hdr.HeaderEx.PayloadChecksum = 0;
@@ -450,16 +466,16 @@ void TEventLog::WriteFrame(TBuffer& buffer,
     }
 
     if (LogFormat_ == UNCOMPRESSED_LOG_FORMAT) {
-        outbuf.Write(b1.Data(), b1.Size());
+        outbuf.Write(buffer.Data(), buffer.Size());
     } else if (LogFormat_ == COMPRESSED_LOG_FORMAT_V4) {
-        TBuffer encoded(b1.Size() + sizeof(TFrameHeaderData) + 256);
-        Lz4hcCodec_->Encode(b1, encoded);
+        TBuffer encoded(buffer.Size() + sizeof(TFrameHeaderData) + 256);
+        Lz4hcCodec_->Encode(buffer, encoded);
 
         TZLibCompress compr(&outbuf, ZLib::ZLib, 6, 2048);
         compr.Write(encoded.data(), encoded.size());
         compr.Finish();
     } else {
-        b2.Advance(ZstdCodec_->Compress(b1, b2.Pos()));
+        b2.Advance(ZstdCodec_->Compress(buffer, b2.Pos()));
     }
 
     {

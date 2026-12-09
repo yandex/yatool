@@ -75,6 +75,8 @@ public:
         TEventLogWithSlave::CloseLog();
     }
 
+    using TEventLogWithSlave::WriteFrame;
+
     void WriteFrame(TBuffer& buffer,
                     TEventTimestamp startTimestamp,
                     TEventTimestamp endTimestamp,

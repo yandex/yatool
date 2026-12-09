@@ -445,11 +445,19 @@ public:
 
     virtual bool HasNullBackend() const = 0;
 
+    // The mutable overload may take ownership of the buffer's contents.
     virtual void WriteFrame(TBuffer& buffer,
                             TEventTimestamp startTimestamp,
                             TEventTimestamp endTimestamp,
                             TWriteFrameCallbackPtr writeFrameCallback = nullptr,
                             TLogRecord::TMetaFlags metaFlags = {}) = 0;
+
+    // Implementations that read the buffer synchronously can avoid the default copy.
+    virtual void WriteFrame(const TBuffer& buffer,
+                            TEventTimestamp startTimestamp,
+                            TEventTimestamp endTimestamp,
+                            TWriteFrameCallbackPtr writeFrameCallback = nullptr,
+                            TLogRecord::TMetaFlags metaFlags = {});
 };
 
 struct TEventLogBackendOptions {
@@ -495,6 +503,12 @@ public:
     }
 
     void WriteFrame(TBuffer& buffer,
+                    TEventTimestamp startTimestamp,
+                    TEventTimestamp endTimestamp,
+                    TWriteFrameCallbackPtr writeFrameCallback = nullptr,
+                    TLogRecord::TMetaFlags metaFlags = {}) override;
+
+    void WriteFrame(const TBuffer& buffer,
                     TEventTimestamp startTimestamp,
                     TEventTimestamp endTimestamp,
                     TWriteFrameCallbackPtr writeFrameCallback = nullptr,
@@ -547,6 +561,8 @@ public:
     bool HasNullBackend() const override {
         return Slave().HasNullBackend();
     }
+
+    using IEventLog::WriteFrame;
 
     void WriteFrame(TBuffer& buffer,
                     TEventTimestamp startTimestamp,
