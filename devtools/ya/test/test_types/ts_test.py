@@ -9,9 +9,6 @@ import devtools.ya.test.util.tools as test_tools
 
 from . import common as common_types
 
-TS_MODULE_TAGS = ("ts", "ts_proto", "ts_proto_from_schema", "ts_proto_auto")
-TS_TRANSIENT_MODULE_TAGS = TS_MODULE_TAGS + ("ts_prepare_deps",)
-
 
 class TS_CHECK_TYPES:
     LINT = "lint"
@@ -44,46 +41,6 @@ class BaseFrontendSuite(common_types.AbstractTestSuite):
     @property
     def test_for_path(self):
         return os.path.join(yalibrary.graph.const.BUILD_ROOT, self.target_path)
-
-    def setup_dependencies(self, graph):
-        super(BaseFrontendSuite, self).setup_dependencies(graph)
-        seen = set()
-
-        for uid in self.get_build_dep_uids():
-            self._propagate_ts_transient_deps(graph, uid, seen)
-
-    def _propagate_ts_transient_deps(self, graph, uid, seen):
-        """
-        Ymake propagates deps for TS modules because they are configured as
-            .PEERDIR_POLICY=as_build_from
-            .NODE_TYPE=Bundle
-        We need same logic for test node too.
-
-        If test node has TS node in deps, then it also should include TS deps of that TS node.
-        We need to add deps from one level only, because ymake set all
-        """
-        # Graph is a BuildPlan instance from devtools/ya/build/build_plan/build_plan.pyx
-        node = graph.get_node_by_uid(uid)
-        module_tag = graph.get_module_tag(node)
-
-        if module_tag not in TS_MODULE_TAGS:
-            # Ignore non-TS modules
-            return
-
-        for dep_uid in node.get("deps", []):
-            if dep_uid in self._build_deps or dep_uid in seen:
-                # Do not process same dep several times
-                continue
-
-            seen.add(dep_uid)
-            project = graph.get_projects_by_uids(dep_uid)
-            if not project:
-                # Ignore non-module deps, only modules should be propagated
-                continue
-            project_path, toolchain, _, dep_module_tag, tags = project
-            if dep_module_tag in TS_TRANSIENT_MODULE_TAGS:
-                # Only add TS modules
-                self.add_build_dep(project_path, toolchain, dep_uid, tags)
 
 
 class TsCheckSuite(BaseFrontendSuite):
