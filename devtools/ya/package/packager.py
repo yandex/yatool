@@ -188,7 +188,7 @@ def _do_build(build_info, params, arcadia_root, app_ctx, parsed_package, formatt
     merged_opts.strip_packages_from_results = params.strip_packages_from_results
     merged_opts.strip_binary_from_results = params.strip_binary_from_results
 
-    build_options = merged_opts.initialize([])
+    build_options = merged_opts.initialize([f'--yt-local-warming-runner={params.yt_local_warming_runner}'])
 
     build_options.build_targets = [os.path.join(arcadia_root, t) for t in targets]
 
@@ -215,6 +215,8 @@ def _do_build(build_info, params, arcadia_root, app_ctx, parsed_package, formatt
     build_options.build_graph_cache_trust_cl = params.build_graph_cache_trust_cl
 
     build_options.build_threads = params.build_threads
+    build_options.link_threads = params.link_threads
+    build_options.link_threads_explicit = params.link_threads_explicit
     build_options.lld_threads = getattr(params, 'lld_threads', None)
     build_options.memory_limit = getattr(params, 'memory_limit', None)
     build_options.output_root = build_info["output_root"]

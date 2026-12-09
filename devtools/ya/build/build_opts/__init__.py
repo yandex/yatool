@@ -168,6 +168,7 @@ class BuildThreadsOptions(Options):
         self.lld_threads = None
         # SetValueHook tracks explicit flag, environment and config assignments.
         self._link_threads_counter = 0
+        self.link_threads_explicit = False
 
     @staticmethod
     def consumer():
@@ -217,6 +218,8 @@ class BuildThreadsOptions(Options):
         ]
 
     def postprocess(self):
+        # Public metadata survives Options -> Params for the late warming selector.
+        self.link_threads_explicit = self._link_threads_counter > 0
         if self.lld_threads is not None and (type(self.lld_threads) is not int or self.lld_threads <= 0):
             raise ArgsValidatingException('--lld-threads requires a positive integer')
 
@@ -3942,6 +3945,12 @@ def distbs_options(use_distbuild=False):
             distbs.RemoteGenGraphOptions(),
             distbs.DistbsOptions(),
         ]
+
+
+def yt_local_warming_runner_options() -> list[Options]:
+    from devtools.ya.build.build_opts import larry
+
+    return [larry.YtLocalWarmingRunnerOptions()]
 
 
 def larry_options():

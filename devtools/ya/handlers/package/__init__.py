@@ -91,6 +91,7 @@ class PackageYaHandler(devtools.ya.core.yarg.OptsHandler):
                 devtools.ya.core.common_opts.OutputStyleOptions(),
                 devtools.ya.core.common_opts.PrintStatisticsOptions(),
             ]
+            + build_opts.yt_local_warming_runner_options()
             + build_opts.distbs_options()
             + build_opts.checkout_options()
             + build_opts.svn_checkout_options()

@@ -5,6 +5,7 @@ import app_config
 
 from devtools.ya.core import yarg
 from devtools.ya.core.yarg import groups
+from devtools.ya.core.yarg.consumers import Consumer
 
 SYNC_ADDRESS = 'sync:'
 
@@ -51,22 +52,13 @@ def validate_bazel_publication_selection(address: str | None, options: object) -
         raise yarg.ArgsValidatingException('--dist-cache-max-file-size must be a nonnegative 64-bit size for Larry')
 
 
-class LarryOptions(yarg.Options):
-    def __init__(self):
+class YtLocalWarmingRunnerOptions(yarg.Options):
+    def __init__(self) -> None:
         super().__init__()
-        self.larry_addr = None
-        self.bazel_warming_repair_root: str | None = None
         self.yt_local_warming_runner = 'classic'
-        self.yt_local_warming_report = None
-        self.larry_requested_addr = None
-        self.larry_local_cache = True
-        self.larry_proactive_update_interval = 86400
-        # Additional exact names; the adapter retains its built-in defaults.
-        self.larry_environment_whitelist = []
-        self.larry_test_environment_whitelist = []
 
     @staticmethod
-    def consumer():
+    def consumer() -> list[Consumer]:
         return [
             yarg.ArgConsumer(
                 ['--yt-local-warming-runner'],
@@ -76,6 +68,29 @@ class LarryOptions(yarg.Options):
                 visible=yarg.HelpLevel.INTERNAL,
             ),
             yarg.ConfigConsumer('yt_local_warming_runner'),
+        ]
+
+    def postprocess(self) -> None:
+        if self.yt_local_warming_runner not in ('classic', 'larry-sync'):
+            raise yarg.ArgsValidatingException('yt_local_warming_runner must be classic or larry-sync')
+
+
+class LarryOptions(YtLocalWarmingRunnerOptions):
+    def __init__(self) -> None:
+        super().__init__()
+        self.larry_addr = None
+        self.yt_local_warming_report = None
+        self.bazel_warming_repair_root: str | None = None
+        self.larry_requested_addr = None
+        self.larry_local_cache = True
+        self.larry_proactive_update_interval = 86400
+        # Additional exact names; the adapter retains its built-in defaults.
+        self.larry_environment_whitelist = []
+        self.larry_test_environment_whitelist = []
+
+    @staticmethod
+    def consumer() -> list[Consumer]:
+        return YtLocalWarmingRunnerOptions.consumer() + [
             yarg.ArgConsumer(
                 ['--yt-local-warming-report'],
                 help='Stream local Larry warming outcomes as JSON lines to this file',
@@ -123,9 +138,8 @@ class LarryOptions(yarg.Options):
             yarg.ConfigConsumer('larry_test_environment_whitelist'),
         ]
 
-    def postprocess(self):
-        if self.yt_local_warming_runner not in ('classic', 'larry-sync'):
-            raise yarg.ArgsValidatingException('yt_local_warming_runner must be classic or larry-sync')
+    def postprocess(self) -> None:
+        super().postprocess()
         if self.yt_local_warming_report is not None and (
             not isinstance(self.yt_local_warming_report, str) or not self.yt_local_warming_report
         ):
@@ -189,7 +203,7 @@ def validate_local_runner(address, params):
         ('--lld-threads', getattr(params, 'lld_threads', None) is not None),
         # SetValueHook counts CLI, environment and config assignments, including
         # explicit zero/default values; automatic LTO defaults are not requests.
-        ('--link-threads', bool(getattr(params, '_link_threads_counter', 0))),
+        ('--link-threads', getattr(params, 'link_threads_explicit', False)),
         ('--memory-limit', getattr(params, 'memory_limit', None) is not None),
     )
     for option, requested in unsupported:
