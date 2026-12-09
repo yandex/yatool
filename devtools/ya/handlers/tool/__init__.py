@@ -280,19 +280,16 @@ class YaToolOptions(Options):
                 ["--release"],
                 help="Override Sandbox release filter",
                 hook=SetValueHook("release", values_limit=1),
-                visible=False,
             ),
             ArgConsumer(
                 ["--attribute"],
-                help="Add a Sandbox attribute or select an S3 version with version=VERSION",
+                help="Add a Sandbox attribute or select an S3 version for a latest_matched tool with version=VERSION",
                 hook=DictPutHook("attributes", default_value=""),
-                visible=False,
             ),
             ArgConsumer(
                 ["--no-attribute"],
                 help="Remove Sandbox resource attribute",
                 hook=DictPutHook("attributes"),
-                visible=False,
             ),
             ArgConsumer(
                 ["--json"],
