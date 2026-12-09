@@ -851,6 +851,7 @@ class BuildContext:
                 stripped_tests=stripped,
                 configure_errors=data['configure_errors'],
                 make_files=data['make_files'],
+                last_failed_selection=data.get('last_failed_selection'),
             )
             context = cls(builder, owners=data['owners'])
             context._resources.enter_context(loading.pop_all())
@@ -873,7 +874,7 @@ class BuildContext:
 
     def save(self):
         ctx = self.ctx or self.builder.ctx
-        return {
+        data = {
             'configure_errors': ctx.configure_errors,
             'tests': suite_storage.Suites.from_models(ctx.tests).serialized(),
             'stripped_tests': suite_storage.Suites.from_models(ctx.stripped_tests).serialized(),
@@ -881,6 +882,10 @@ class BuildContext:
             'owners': self.owners,
             'graph': ctx.full_graph,
         }
+        selection = getattr(ctx, 'last_failed_selection', None)
+        if selection:
+            data['last_failed_selection'] = selection
+        return data
 
 
 def is_local_build_with_tests(opts):
@@ -891,6 +896,8 @@ def is_local_build_with_tests(opts):
 
 
 def need_cache_test_statuses(opts):
+    if opts.list_tests:
+        return False
     if opts.cache_test_statuses is not None:
         return opts.cache_test_statuses
     return is_local_build_with_tests(opts)
@@ -1205,6 +1212,7 @@ class Context:
         make_files=None,
         *,
         graph_output=None,
+        last_failed_selection: dict[str, int] | None = None,
     ):
         self._timer = timer = exts.timer.Timer('context_creation')
         context_creation_stage = stager.start('context_creation')
@@ -1223,7 +1231,11 @@ class Context:
         self._full_graph = None
 
         self.opts = opts
+        # Per-build selection metadata, including suites omitted before graph injection.
+        self.last_failed_selection = {} if graph_from_sources else dict(last_failed_selection or {})
+        opts._last_failed_suites = self.last_failed_selection
         self.cache_test_statuses = need_cache_test_statuses(opts)
+        opts._collect_last_failed = self.cache_test_statuses
 
         def notify_locked():
             logger.info('Waiting for other build process to finish...')
@@ -1326,6 +1338,14 @@ class Context:
 
         self.tests = suite_storage.Suites.from_models(self.tests)
         self.stripped_tests = suite_storage.Suites.from_models(self.stripped_tests)
+        if self.cache_test_statuses and not graph_from_sources and last_failed_selection is None:
+            # Old frozen contexts cannot prove that all selected platform variants
+            # survived graph injection. Keep their history unknown rather than save
+            # a partial success as a complete result.
+            for ref in self.tests.refs():
+                with self.tests.read(ref) as suite:
+                    if not suite.is_skipped():
+                        self.last_failed_selection[suite.get_state_hash()] = -1
         if graph_exported:
             finish_context_creation()
             return
@@ -1838,6 +1858,7 @@ class YaMake:
         make_files=None,
         *,
         graph_output=None,
+        last_failed_selection: dict[str, int] | None = None,
     ):
         self.opts = opts
         if getattr(opts, 'pgo_user_path', None):
@@ -1865,6 +1886,7 @@ class YaMake:
             configure_errors=configure_errors,
             make_files=make_files,
             graph_output=graph_output,
+            last_failed_selection=last_failed_selection,
         )
         if self._structured_test_list and self.ctx.graph:
             self._hide_test_list_output()
@@ -2311,7 +2333,11 @@ class YaMake:
                 if self.ctx.cache_test_statuses:
                     with stager.scope('cache_test_statuses'):
                         last_failed.cache_test_statuses(
-                            res, self.ctx.tests, self.ctx.garbage_dir, self.opts.last_failed_tests
+                            res=res,
+                            tests=self.ctx.tests,
+                            garbage_dir=self.ctx.garbage_dir,
+                            last_failed_tests=self.opts.last_failed_tests and not self.opts.tests_filters,
+                            selection_state=self.ctx.last_failed_selection,
                         )
 
             if self.opts.print_test_console_report:

@@ -1,6 +1,8 @@
+import collections
 import logging
 import os
 import time
+import typing
 
 from library.python import windows, tmp
 import exts.yjson as json
@@ -8,10 +10,15 @@ import exts.yjson as json
 from yalibrary.store import new_store
 from yalibrary.runner import uid_store
 from devtools.ya.test.test_types.common import AbstractTestSuite
+import devtools.ya.test.suite_storage.suites as suite_storage
+
+if typing.TYPE_CHECKING:
+    import yalibrary.runner.tasks.result as result_tasks
 
 logger = logging.getLogger(__name__)
 STATUS_STORE_SIZE = 10 * 1024 * 1024  # 10MB
 STATUS_STORE_TTL = 1  # last run
+EMPTY_STATUS_SIZE = len(json.dumps({}).encode('utf-8'))
 
 
 type StoreItemInfo = uid_store.UidStoreItemInfo | new_store.NewStoreItemInfo
@@ -34,13 +41,25 @@ class SizeFilter:
 
 
 class AgeFilter:
-    def __init__(self, age_limit: int) -> None:
+    def __init__(
+        self, age_limit: int, *, invalid_uids: set[str] | None = None, retained_uids: set[str] | None = None
+    ) -> None:
         self.now = time.time()
         self.age_limit = age_limit
+        self.invalid_uids = invalid_uids
+        self.retained_uids = retained_uids
         self.total_size = 0
 
     def __call__(self, item: StoreItemInfo) -> bool:
-        leave_in_store = item.timestamp > self.now - self.age_limit
+        if self.invalid_uids is not None and item.uid in self.invalid_uids:
+            return False
+        # Only the canonical empty JSON object is a saved success. A retained
+        # UID can have acquired a failure since selection (or context export).
+        leave_in_store = (
+            item.uid in (self.retained_uids or ())
+            and item.size == EMPTY_STATUS_SIZE
+            or item.timestamp > self.now - self.age_limit
+        )
         if leave_in_store:
             self.total_size += item.size
         return leave_in_store
@@ -67,8 +86,10 @@ class StatusStore:
             else:
                 return None
 
-    def compact(self, max_size: int, ttl: int) -> None:
-        mem_age_filter = AgeFilter(ttl)
+    def compact(
+        self, max_size: int, ttl: int, *, invalid_uids: set[str] | None = None, retained_uids: set[str] | None = None
+    ) -> None:
+        mem_age_filter = AgeFilter(age_limit=ttl, invalid_uids=invalid_uids, retained_uids=retained_uids)
         self.store.strip(mem_age_filter)
         if mem_age_filter.total_size > 2 * max_size:
             self.store.strip(SizeFilter(max_size))
@@ -160,50 +181,74 @@ def _merge_statuses_info(old_info: TestsStatuses | None, new_info: TestsStatuses
     return result_info
 
 
-def _get_suite_statuses(res, suite: AbstractTestSuite, suite_hash: str) -> TestsStatuses:
-    statuses_info = {}
-    for uid in suite.result_uids:
-        if uid not in res:
-            continue
-        trace_path = _get_trace_path(res[uid])
-        if not trace_path:
-            continue
-        trace_content = _get_tests_statuses(trace_path, suite_hash)
-        statuses_info.update(trace_content)
-    return statuses_info
+def _get_suite_trace_path(res: 'result_tasks.ResultArtifacts', suite: AbstractTestSuite) -> str | None:
+    if not suite.result_uids:
+        return None
+    # The first result is the actual run or merged chunks; later fuzz results
+    # can contain only corpus-upload metadata, without a test trace.
+    result = res.get(suite.result_uids[0])
+    return _get_trace_path(result) if result is not None else None
 
 
-def cache_test_statuses(res, tests: list[AbstractTestSuite], garbage_dir: str, last_failed_tests: bool) -> None:
+def _combine_suite_statuses(first: TestsStatuses | None, second: TestsStatuses | None) -> TestsStatuses | None:
+    # Variants sharing a state hash must not hide another platform's failure.
+    if first is None or second is None:
+        return None
+    combined = first.copy()
+    for name, status in second.items():
+        if name not in combined or status not in TEST_GOOD_STATUSES:
+            combined[name] = status
+    return combined
+
+
+def cache_test_statuses(
+    res: 'result_tasks.ResultArtifacts',
+    tests: list[AbstractTestSuite],
+    garbage_dir: str,
+    last_failed_tests: bool,
+    *,
+    selection_state: dict[str, int] | None = None,
+) -> None:
+    suites = suite_storage.Suites.from_models(tests)
+    traces: dict[str, list[str | None]] = collections.defaultdict(list)
+    for ref in suites.refs():
+        with suites.read(ref) as suite:
+            traces[suite.get_state_hash()].append(_get_suite_trace_path(res, suite))
+    skipped_successes = (
+        {uid for uid, count in (selection_state or {}).items() if count == 0 and uid not in traces}
+        if last_failed_tests
+        else set()
+    )
+    invalid_uids = {uid for uid, paths in traces.items() if None in paths}
+    invalid_uids.update(
+        uid for uid, count in (selection_state or {}).items() if count < 0 or count > len(traces.get(uid, ()))
+    )
     status_storage = StatusStore(get_tests_restart_cache_dir(garbage_dir))
-    status_storage.compact(STATUS_STORE_SIZE, STATUS_STORE_TTL)
-    all_suite_res: list[tuple[str, TestsStatuses]] = []
-    is_all_empty = True
-    for suite in tests:
-        suite_hash: str = suite.get_state_hash()
-        new_statuses_info = _get_suite_statuses(res, suite, suite_hash)
-        if new_statuses_info:
-            logger.debug("%s status info: %s", suite, new_statuses_info)
-        all_suite_res.append(
-            (
-                suite_hash,
-                new_statuses_info,
-            )
+    try:
+        # Expire the preceding snapshot before trace parsing, including if parsing
+        # later raises or is interrupted. Never manufacture skipped successes.
+        status_storage.compact(
+            max_size=STATUS_STORE_SIZE,
+            ttl=STATUS_STORE_TTL,
+            invalid_uids=invalid_uids,
+            retained_uids=skipped_successes,
         )
-        if new_statuses_info:
-            is_all_empty = False
-
-    if is_all_empty and last_failed_tests:
-        logger.info(
-            "you probably renamed or deleted all known failed tests.\n"
-            "      The status store will be cleared.\n"
-            "      Next test run will restart all tests"
-        )
-        for h, _ in all_suite_res:
-            status_storage.put(h, {})
-    else:
-        for h, new_info in all_suite_res:
-            old_statuses_info = status_storage.get(h)
-            res_info = _merge_statuses_info(old_statuses_info, new_info)
-            status_storage.put(h, res_info)
-    status_storage.flush()
-    status_storage.close()
+        observed: dict[str, TestsStatuses | None] = {uid: None for uid in invalid_uids}
+        for uid, paths in traces.items():
+            if uid in invalid_uids:
+                continue
+            for path in paths:
+                statuses = _get_tests_statuses(path, uid) if path is not None else None
+                observed[uid] = _combine_suite_statuses(observed[uid], statuses) if uid in observed else statuses
+        all_empty = any(statuses is not None for statuses in observed.values()) and not any(observed.values())
+        for uid, statuses in observed.items():
+            if statuses is None:
+                continue
+            if last_failed_tests and all_empty:
+                status_storage.put(uid, {})
+            else:
+                merged = _merge_statuses_info(status_storage.get(uid), statuses)
+                status_storage.put(uid, merged)
+        status_storage.flush()
+    finally:
+        status_storage.close()

@@ -2071,16 +2071,48 @@ def filter_last_failed(tests, opts) -> suite_storage.Suites:
     store_path = last_failed.get_tests_restart_cache_dir(opts.bld_dir)
     status_storage = last_failed.StatusStore(store_path)
     try:
-        selected = tests.select(lambda suite: _select_last_failed(suite, status_storage), writable=True)
+        saved: dict[str, last_failed.TestsStatuses | None] = {}
+        for ref in tests.refs():
+            with tests.read(ref) as suite:
+                if not suite.is_skipped():
+                    suite_hash = suite.get_state_hash()
+                    if suite_hash not in saved:
+                        saved[suite_hash] = status_storage.get(suite_hash)
+        has_saved_failures = any(saved.values())
+        selected = tests.select(
+            lambda suite: suite.is_skipped()
+            or _select_last_failed(suite=suite, failed_tests=saved[suite.get_state_hash()]),
+            writable=True,
+        )
         status_storage.flush()
-        return tests if not selected or opts.tests_filters else selected
+        selected = tests if not has_saved_failures or opts.tests_filters else selected
+        if getattr(opts, '_collect_last_failed', False):
+            attempted: set[str] = set()
+            for ref in selected.refs():
+                with selected.read(ref) as suite:
+                    if not suite.is_skipped():
+                        attempted.add(suite.get_state_hash())
+            retained = {uid for uid, statuses in saved.items() if statuses == {} and uid not in attempted}
+            if retained and (opts.test_whitelist_path or opts.test_blacklist_path):
+                candidates = tests.select(lambda suite: not suite.is_skipped() and suite.get_state_hash() in retained)
+                candidates = filter_whitelist(candidates, opts)
+                candidates = filter_blacklist(candidates, opts)
+                retained = set()
+                for ref in candidates.refs():
+                    with candidates.read(ref) as suite:
+                        retained.add(suite.get_state_hash())
+            for uid in retained:
+                opts._last_failed_suites.setdefault(uid, 0)
+        return selected
     finally:
         status_storage.close()
 
 
-def _select_last_failed(suite, status_storage):
+def _select_last_failed(suite: suite_storage.Suite, failed_tests: dict[str, str] | None) -> bool:
     suite_hash = suite.get_state_hash()
-    failed_tests = status_storage.get(suite_hash)
+    if failed_tests is None:
+        logger.debug("No saved status for suite %s (%s), restarting the suite", suite, suite_hash)
+        return True
     if not failed_tests:
         logger.debug("Removing suite %s (%s)", suite, suite_hash)
         return False
@@ -3059,4 +3091,15 @@ def filter_test_cases(tests, opts, test_opts=None):
             tests = filter_last_failed(tests, opts)
         tests = filter_whitelist(tests, opts)
         tests = filter_blacklist(tests, opts)
+    if not getattr(opts, '_collect_last_failed', False):
+        return tests
+    selection_state = opts._last_failed_suites
+    # Count every requested variant after user filters and before preparation or
+    # injection can omit a suite, including ordinary runs that produce -X history.
+    collection = suite_storage.Suites.from_models(tests)
+    for ref in collection.refs():
+        with collection.read(ref) as suite:
+            if not suite.is_skipped():
+                suite_hash = suite.get_state_hash()
+                selection_state[suite_hash] = selection_state.get(suite_hash, 0) + 1
     return tests

@@ -331,6 +331,7 @@ class FilteringOptions(devtools.ya.core.yarg.Options):
                 ['-X', '--last-failed-tests'],
                 help=(
                     'Select tests that failed in the preceding run of the chosen targets. '
+                    'Run suites without saved status normally. '
                     'If no saved failures are found, run the selected targets normally.'
                 ),
                 hook=devtools.ya.core.yarg.SetConstValueHook('last_failed_tests', True),
