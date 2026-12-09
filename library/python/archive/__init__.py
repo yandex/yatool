@@ -10,7 +10,7 @@ import sys
 import six
 
 import libarchive
-import libarchive._libarchive as _libarchive
+from library.python.archive import _archive, _archive_native
 
 from pathlib2 import PurePath
 
@@ -70,7 +70,7 @@ def extract_tar(
     _make_dirs(output_dir)
     mtime2fix = []
 
-    with libarchive.Archive(tar_file_path, mode="rb") as tarfile:
+    with _archive.Archive(tar_file_path, mode="rb") as tarfile:
         for e in tarfile:
             if entry_filter and not entry_filter(e):
                 continue
@@ -123,8 +123,10 @@ def extract_tar(
             with open(dest, "wb") as f:
                 if hasattr(os, "fchmod"):
                     os.fchmod(f.fileno(), e.mode & 0o7777)
+                # This function owns the archive handle and output stream;
+                # unlike the public Archive API, no concurrent close is possible.
                 libarchive.call_and_check(
-                    _libarchive.archive_read_data_into_fd,
+                    _archive_native.archive_read_data_into_fd_exclusive,
                     tarfile._a,
                     tarfile._a,
                     f.fileno(),
@@ -160,7 +162,7 @@ def _strip_prefix(path, strip_components):
 
 
 def is_empty(tar_file_path):
-    with libarchive.Archive(tar_file_path, mode="rb") as tarfile:
+    with _archive.Archive(tar_file_path, mode="rb") as tarfile:
         for _ in tarfile:
             return False
         else:
@@ -215,7 +217,9 @@ def tar(
         else:
             filter_name = filter_opts = None
 
-        with libarchive.Archive(
+        # A caller-owned Windows stream can carry CRT flags such as append mode.
+        archive_type = libarchive.Archive if os.name == 'nt' and stream is not None else _archive.Archive
+        with archive_type(
             stream or temp_tar_path,
             mode="wb",
             format="gnu",
@@ -311,7 +315,7 @@ def _writepath(tarfile, src, dst, onerror, postprocess, dereference):
 
 def check_tar(tar_file_path):
     if os.path.isfile(tar_file_path) or os.path.islink(tar_file_path):
-        return libarchive.is_archive(tar_file_path)
+        return _archive.is_archive(tar_file_path)
     return False
 
 
@@ -342,7 +346,7 @@ def _symlink(src, dst):
 
 
 def get_archive_filter_name(filename):
-    filters = libarchive.get_archive_filter_names(filename)
+    filters = _archive.get_archive_filter_names(filename)
     # https://a.yandex-team.ru/arc/trunk/arcadia/contrib/libs/libarchive/libarchive/archive_read.c?rev=5800047#L522
     assert filters[-1] == "none", filters
     if len(filters) == 1:
@@ -353,7 +357,7 @@ def get_archive_filter_name(filename):
 
 
 def get_archive_filenames(filename):
-    with libarchive.Archive(filename) as archive:
+    with _archive.Archive(filename) as archive:
         return [entry.pathname for entry in archive]
 
 
@@ -361,7 +365,7 @@ def get_unpacked_size(archive_path):
     """Return the total size in bytes of regular-file payloads, excluding links."""
     # Use a descriptor so temporary filenames cannot restrict format detection.
     # Entry names do not affect sizes; accept arbitrary filename bytes.
-    with open(archive_path, "rb") as source, libarchive.Archive(
+    with open(archive_path, "rb") as source, _archive.Archive(
         source.fileno(), mode="rb", encoding="latin-1"
     ) as archive:
         return sum(entry.size for entry in archive if entry.isfile() and not entry.ishardlink())
