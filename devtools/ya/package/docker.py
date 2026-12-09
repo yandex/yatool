@@ -58,6 +58,14 @@ def extract_digest(data):
         return m.group(1)
 
 
+def read_buildx_digest(metadata_file):
+    with open(metadata_file) as f:
+        digest = json.load(f).get("containerimage.digest")
+    if not digest:
+        logger.warning("Buildx metadata %s has no containerimage.digest, the image digest is unknown", metadata_file)
+    return digest
+
+
 def create_package(
     registry,
     repository,
@@ -93,6 +101,7 @@ def create_package(
     engine = 'podman' if docker_use_podman else 'docker'
 
     buildx_required = False
+    buildx_push = False
     build_command = ["build", ".", "-t", image_full_name]
     docker_build_env = os.environ.copy()
     if network:
@@ -150,22 +159,32 @@ def create_package(
     if buildx_required or docker_use_buildx:
         if push_use_buildx:
             build_command += ["--push"]
+            buildx_push = True
         build_command = ["buildx"] + build_command
 
     if docker_ssh:
         build_command += ["--ssh", docker_ssh]
 
-    build_out, _ = package.process.run_process(
-        binary,
-        build_command,
-        cwd=docker_root,
-        add_line_timestamps=True,
-        tee=True,
-        env=docker_build_env,
-    )
+    digest = None
+    with tmp.temp_dir() as build_dir:
+        # `buildx build --push` has no push output, docker reports the pushed digest in the metadata file
+        metadata_file = os.path.join(build_dir, "metadata.json") if buildx_push and not docker_use_podman else None
+        if metadata_file:
+            build_command += ["--metadata-file", metadata_file]
+
+        build_out, _ = package.process.run_process(
+            binary,
+            build_command,
+            cwd=docker_root,
+            add_line_timestamps=True,
+            tee=True,
+            env=docker_build_env,
+        )
+
+        if metadata_file:
+            digest = read_buildx_digest(metadata_file)
     out = [f"{engine} build:", build_out]
 
-    digest = None
     if push:
         cmd = ["push", image_full_name]
         with tmp.temp_dir() as push_dir:
