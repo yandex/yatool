@@ -467,17 +467,28 @@ namespace {
     }
 } // namespace
 
-static PyTypeObject CSafeLoaderType = {
-    .ob_base = PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "ymakeyaml.CSafeLoader",
-    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_DISALLOW_INSTANTIATION,
-    .tp_doc = PyDoc_STR("Dummy type"),
+struct TYmakeyamlState {
+    PyObject* CSafeLoaderType = nullptr;
+};
+
+static PyType_Slot CSafeLoaderSlots[] = {
+    {Py_tp_doc, const_cast<char*>("Dummy type")},
+    {0, nullptr},
+};
+
+static PyType_Spec CSafeLoaderSpec = {
+    .name = "ymakeyaml.CSafeLoader",
+    .basicsize = sizeof(PyObject),
+    .itemsize = 0,
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_IMMUTABLETYPE | Py_TPFLAGS_DISALLOW_INSTANTIATION,
+    .slots = CSafeLoaderSlots,
 };
 
 PyDoc_STRVAR(LoadDocString, "Load single YAML document from file");
 
 static PyObject*
-YmakeyamlLoad(PyObject* /* self */, PyObject* args, PyObject* kwargs) {
+YmakeyamlLoad(PyObject* self, PyObject* args, PyObject* kwargs) {
+    auto* state = static_cast<TYmakeyamlState*>(PyModule_GetState(self));
     const char* keys[] = {
         "",       // stream
         "Loader", // fake loader - the only expected value is CSafeLoader
@@ -491,7 +502,7 @@ YmakeyamlLoad(PyObject* /* self */, PyObject* args, PyObject* kwargs) {
     if (loader == nullptr || Py_IsNone(loader)) {
         PyErr_SetString(PyExc_RuntimeError, "Keyword `Loader` must be spcified in call to `ymakeyaml.load`");
         return nullptr;
-    } else if (!PyType_Check(loader) || PyObject_IsSubclass(loader, (PyObject*)&CSafeLoaderType) != 1 || PyObject_IsSubclass((PyObject*)&CSafeLoaderType, loader) != 1) {
+    } else if (!PyType_Check(loader) || PyObject_IsSubclass(loader, state->CSafeLoaderType) != 1 || PyObject_IsSubclass(state->CSafeLoaderType, loader) != 1) {
         PyErr_SetString(PyExc_RuntimeError, "The only value supported for keyword `Loader` is `ymakeyaml.CSafeLoader`");
         return nullptr;
     }
@@ -554,11 +565,42 @@ static PyMethodDef ymakeyaml_methods[] = {
 
 static int
 YmakeyamlExec(PyObject* mod) {
-    if (PyModule_AddType(mod, &CSafeLoaderType) < 0) {
+    PyObject* loaderType = PyType_FromSpec(&CSafeLoaderSpec);
+    if (loaderType == nullptr) {
+        return -1;
+    }
+    if (PyModule_AddType(mod, reinterpret_cast<PyTypeObject*>(loaderType)) < 0) {
+        Py_DECREF(loaderType);
         return -1;
     }
 
+    auto* state = static_cast<TYmakeyamlState*>(PyModule_GetState(mod));
+    Py_XSETREF(state->CSafeLoaderType, loaderType);
+
     return 0;
+}
+
+static int
+YmakeyamlTraverse(PyObject* mod, visitproc visit, void* arg) {
+    auto* state = static_cast<TYmakeyamlState*>(PyModule_GetState(mod));
+    if (state != nullptr) {
+        Py_VISIT(state->CSafeLoaderType);
+    }
+    return 0;
+}
+
+static int
+YmakeyamlClear(PyObject* mod) {
+    auto* state = static_cast<TYmakeyamlState*>(PyModule_GetState(mod));
+    if (state != nullptr) {
+        Py_CLEAR(state->CSafeLoaderType);
+    }
+    return 0;
+}
+
+static void
+YmakeyamlFree(void* mod) {
+    YmakeyamlClear(static_cast<PyObject*>(mod));
 }
 
 static struct PyModuleDef_Slot ymakeyaml_slots[] = {
@@ -571,12 +613,12 @@ static PyModuleDef ymakeyaml_module = {
     PyModuleDef_HEAD_INIT,               // m_base
     "ymakeyaml",                         // m_name
     PyDoc_STR("Simple version on yaml"), // m_doc
-    0,                                   // m_size
+    sizeof(TYmakeyamlState),             // m_size
     ymakeyaml_methods,                   // m_methods
     ymakeyaml_slots,                     // m_slots
-    NULL,                                // m_traverse
-    NULL,                                // m_clear
-    NULL,                                // m_free
+    YmakeyamlTraverse,                   // m_traverse
+    YmakeyamlClear,                      // m_clear
+    YmakeyamlFree,                       // m_free
 };
 
 PyMODINIT_FUNC
