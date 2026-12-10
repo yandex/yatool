@@ -5,10 +5,11 @@
 class TGztIncludeProcessor: public TProtoIncludeProcessor {
 public:
     explicit TGztIncludeProcessor(TSymbols& symbols);
+    using TProtoIncludeProcessor::ProcessIncludes;
     void ProcessIncludes(TAddDepAdaptor& node,
                          TModuleWrapper& module,
                          TFileView incFileName,
-                         const TVector<TString>& includes) const override;
+                         const TVector<TProtoImport>& includes) const override;
 
 private:
     void GenerateProtoIncludes(TVector<TResolveFile>& protoIncludes,

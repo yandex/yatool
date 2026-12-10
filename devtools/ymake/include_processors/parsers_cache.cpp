@@ -3,6 +3,7 @@
 #include <devtools/ymake/include_parsers/cython_parser.h>
 #include <devtools/ymake/include_parsers/go_parser.h>
 #include <devtools/ymake/include_parsers/incldep.h>
+#include <devtools/ymake/include_parsers/proto_parser.h>
 #include <devtools/ymake/include_parsers/ragel_parser.h>
 #include <devtools/ymake/include_parsers/ros_parser.h>
 
@@ -10,6 +11,19 @@ namespace NParsersCache {
     template <>
     TString Convert(TNameStore& names, const TIncludeSavedState& saved) {
         return TString(names.GetName<TFileView>(saved.PathId).GetTargetStr());
+    }
+
+    template <>
+    TProtoImport Convert(TNameStore& names, const TIncludeSavedState& saved) {
+        return {TString(names.GetName<TFileView>(saved.PathId).GetTargetStr()), bool(saved.IsPrivateProtoImport)};
+    }
+
+    template <>
+    TIncludeSavedState Convert(TNameStore& names, const TProtoImport& parsed) {
+        TIncludeSavedState saved;
+        saved.PathId = names.Add(parsed.Path);
+        saved.IsPrivateProtoImport = parsed.IsPrivate;
+        return saved;
     }
 
     template <>

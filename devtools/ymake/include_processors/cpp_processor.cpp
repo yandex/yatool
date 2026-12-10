@@ -83,12 +83,14 @@ TVector<TString> TCppIncludeProcessor::MapProps(
 TCLikeIncludeProcessor::TCLikeIncludeProcessor(TSymbols& symbols) {
     Rule = TIndDepsRule({TPropertyType{symbols, EVI_InducedDeps, "cpp"},
                          TPropertyType{symbols, EVI_InducedDeps, "h+cpp"},
+                         TPropertyType{symbols, EVI_InducedDeps, "h/private"},
                          TPropertyType{symbols, EVI_InducedDeps, "xscpp"}});
     Rule.Actions.emplace_back(TPropertyType{symbols, EVI_InducedDeps, "ros"}, TIndDepsRule::Map);
 }
 
 TCHeaderIncludeProcessor::TCHeaderIncludeProcessor(TSymbols& symbols) {
     Rule = TIndDepsRule({TPropertyType{symbols, EVI_InducedDeps, "h"},
-                         TPropertyType{symbols, EVI_InducedDeps, "h+cpp"}});
+                         TPropertyType{symbols, EVI_InducedDeps, "h+cpp"},
+                         TPropertyType{symbols, EVI_InducedDeps, "h/private"}});
     Rule.Actions.emplace_back(TPropertyType{symbols, EVI_InducedDeps, "ros"}, TIndDepsRule::Map);
 }

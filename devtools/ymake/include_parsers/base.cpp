@@ -38,7 +38,7 @@ bool TIncludesParserBase::ParseNativeIncludeLine(TStringBuf& /* lineBuf */, TStr
     return false;
 }
 
-bool TIncludesParserBase::ParseIncludeLineBase(TStringBuf& lineBuf, TString& inc, IContentHolder& incFile, const TString& incPrefix, const TString& commentSign) const {
+bool TIncludesParserBase::ParseIncludeLineBase(TStringBuf& lineBuf, TString& inc, IContentHolder& incFile, const TString& incPrefix, const TString& commentSign, TStringBuf* qualifier) const {
     ChopIncludeComment(lineBuf, commentSign);
 
     TVector<TStringBuf> parts;
@@ -52,8 +52,14 @@ bool TIncludesParserBase::ParseIncludeLineBase(TStringBuf& lineBuf, TString& inc
     // case: #include <...> /* comment */
     if (parts.size() > 1 && GetValidInclude(parts[1])) {
         incStr = parts[1];
+        if (qualifier) {
+            *qualifier = {};
+        }
     } else if (parts.size() > 2 && GetValidInclude(parts[2])) {
         incStr = parts[2];
+        if (qualifier) {
+            *qualifier = parts[1];
+        }
     } else {
         YConfWarn(Incl) << "file: " << incFile.GetAbsoluteName() << " has bad include statement: " << lineBuf << Endl;
         return false;

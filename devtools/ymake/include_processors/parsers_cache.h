@@ -25,6 +25,7 @@ namespace NParsersCache {
                 bool IsNative : 1;
                 bool IsInduced : 1;
                 bool IsImport : 1;
+                bool IsPrivateProtoImport : 1;
             };
         };
 

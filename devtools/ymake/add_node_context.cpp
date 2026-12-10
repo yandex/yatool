@@ -125,6 +125,16 @@ namespace {
         return res;
     }
 
+    bool IsPrimaryProtoHeader(const TAddDepContext& ctx) {
+        const auto outputId = AssumeFile(ctx.Node.ElemId);
+        if (!ctx.Graph.GetFileName(outputId).GetTargetStr().EndsWith(".pb.h")) {
+            return false;
+        }
+        const auto* mainOutput = ctx.UpdIter.MainOutputId.FindPtr(outputId);
+        // A restored graph can identify the main output by its action link.
+        return mainOutput && TFileConf::GetTargetId(*mainOutput) == outputId;
+    }
+
     inline void ApplyDepRules(TAddDepContext& ctx, const TAddDepContext::TPropsSearchFunction& searchProps) {
         if (!ctx.DepsRule)
             return;
@@ -149,6 +159,9 @@ namespace {
                     break;
                 case TIndDepsRule::Use:
                     if (const auto* values = searchProps(type)) {
+                        if (type.GetName(ctx.Graph) == "h/private" && IsPrimaryProtoHeader(ctx)) {
+                            break;
+                        }
                         AddInducedDepsToNode(ctx, *values);
                         UpdateReresolveCache(ctx, type, *values);
                     }
@@ -691,11 +704,15 @@ void TMaybeNodeUpdater::AddDirsToProps(const TPropsNodeList& props, TStringBuf p
 
 bool TMaybeNodeUpdater::HasChangesInDeps(TConstDepNodeRef otherNode) const {
     size_t depsCount = 0;
+    bool hadPrivateHeaders = false;
     for (const auto& dep : otherNode.Edges()) {
         // We should ignore order of the deps because new deps will be sorted
         // after graph constructions, and old deps already are.
         if (IsPropertyDep(dep)) {
-            // Do not consider Properties for comparision (???)
+            if (otherNode->NodeType == EMNT_File && dep.To()->NodeType == EMNT_BuildCommand &&
+                GetCmdName(TDepGraph::GetCmdName(dep.To()).GetStr()) == "ParsedIncls.h/private") {
+                hadPrivateHeaders = true;
+            }
         } else if (otherNode->NodeType == EMNT_NonParsedFile && EqualToOneOf(dep.Value(), EDT_BuildFrom, EDT_BuildCommand, EDT_OutTogether, EDT_OutTogetherBack)) {
             // Do not consider BuildFrom and BuildCommand edges for generated files
         } else {
@@ -717,7 +734,12 @@ bool TMaybeNodeUpdater::HasChangesInDeps(TConstDepNodeRef otherNode) const {
             }
         }
     }
-    return depsCount != Deps.size();
+    if (depsCount != Deps.size()) {
+        return true;
+    }
+    // A module can switch proto header mode without changing the source file or its includes.
+    return otherNode->NodeType == EMNT_File &&
+        hadPrivateHeaders != AnyOf(ParsedIncls, [](const auto& prop) { return prop.Type == "h/private"; });
 }
 
 void TMaybeNodeUpdater::UpdateNode(TAddDepAdaptor& node) const {

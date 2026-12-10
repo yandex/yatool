@@ -1,6 +1,7 @@
 #include "proto_processor.h"
 
 #include <devtools/ymake/add_dep_adaptor_inline.h>
+#include <devtools/ymake/include_parsers/proto_parser.h>
 #include <devtools/ymake/module_wrapper.h>
 #include <devtools/ymake/ymake.h>
 
@@ -40,48 +41,55 @@ TProtoIncludeProcessor::TProtoIncludeProcessor(TSymbols& symbols) {
 
 }
 
-void TProtoIncludeProcessor::PrepareIncludes(TVector<TResolveFile>& nativeResolved,
-                                             TVector<TResolveFile>& hResolved,
+void TProtoIncludeProcessor::ProcessIncludes(TAddDepAdaptor& node,
                                              TModuleWrapper& module,
                                              TFileView incFileName,
-                                             const TVector<TString>& parsedIncludes) const {
-    module.ResolveLocalIncludes(incFileName, parsedIncludes, nativeResolved, LanguageId);
-    TVector<TStringBuf> exts;
-    for (const auto& include : parsedIncludes) {
-        for (const auto& ext : InducedHeaderExts(include, module, exts)) {
-            TString header = ApplyHeader(include, ext);
-            hResolved.emplace_back(module.MakeUnresolved(NPath::CutAllTypes(header)));
-        }
+                                             const TVector<TString>& includes) const {
+    // OUTPUT_INCLUDES supplies paths without proto import declarations.
+    TVector<TProtoImport> imports(Reserve(includes.size()));
+    for (const auto& path : includes) {
+        imports.push_back({path, false});
     }
+    ProcessIncludes(node, module, incFileName, imports);
 }
 
 void TProtoIncludeProcessor::ProcessIncludes(TAddDepAdaptor& node,
                                              TModuleWrapper& module,
                                              TFileView incFileName,
-                                             const TVector<TString>& parsedIncludes) const {
+                                             const TVector<TProtoImport>& imports) const {
     TVector<TResolveFile> hIncludes;
     TVector<TResolveFile> nativeIncludes;
-    ParseProtoIncludes(node, module, incFileName, nativeIncludes, hIncludes, parsedIncludes);
+    ParseProtoIncludes(node, module, incFileName, nativeIncludes, hIncludes, imports);
 }
-
 
 void TProtoIncludeProcessor::ParseProtoIncludes(TAddDepAdaptor& node,
                                                 TModuleWrapper& module,
                                                 TFileView incFileName,
                                                 TVector<TResolveFile>& nativeIncludes,
                                                 TVector<TResolveFile>& hIncludes,
-                                                const TVector<TString>& parsedIncludes) const {
-    PrepareIncludes(nativeIncludes, hIncludes, module, incFileName, parsedIncludes);
+                                                const TVector<TProtoImport>& imports) const {
+    TVector<TString> paths(Reserve(imports.size()));
+    TVector<TResolveFile> rawParsedImports(Reserve(imports.size()));
+    TVector<TResolveFile> privateHeaders;
+    const bool directHeaders = module.GetModule().GetTag() == "CPP_PROTO_DIRECT_HEADERS";
+    TVector<TStringBuf> exts;
+    for (const auto& import : imports) {
+        paths.push_back(import.Path);
+        rawParsedImports.push_back(module.MakeUnresolved(import.Path));
+        auto& headers = directHeaders && import.IsPrivate ? privateHeaders : hIncludes;
+        for (const auto& ext : InducedHeaderExts(import.Path, module, exts)) {
+            const TString header = ApplyHeader(import.Path, ext);
+            headers.push_back(module.MakeUnresolved(NPath::CutAllTypes(header)));
+        }
+    }
 
+    module.ResolveLocalIncludes(incFileName, paths, nativeIncludes, LanguageId);
     if (!nativeIncludes.empty()) {
         AddIncludesToNode(node, nativeIncludes, module);
     }
-
-    TVector<TResolveFile> rawParsedImports;
-    rawParsedImports.reserve(parsedIncludes.size());
-    for (const TString& import: parsedIncludes)
-        rawParsedImports.push_back(module.MakeUnresolved(import));
-
     node.AddParsedIncls("raw_proto_deps", rawParsedImports);
     node.AddParsedIncls("h+cpp", hIncludes);
+    if (!privateHeaders.empty()) {
+        node.AddParsedIncls("h/private", privateHeaders);
+    }
 }

@@ -26,7 +26,7 @@ void TGztIncludeProcessor::GenerateProtoIncludes(TVector<TResolveFile>& protoInc
 void TGztIncludeProcessor::ProcessIncludes(TAddDepAdaptor& node,
                                            TModuleWrapper& module,
                                            TFileView incFileName,
-                                           const TVector<TString>& includes) const {
+                                           const TVector<TProtoImport>& includes) const {
     TVector<TResolveFile> hIncludes;
     TVector<TResolveFile> nativeIncludes;
     ParseProtoIncludes(node, module, incFileName, nativeIncludes, hIncludes, includes);

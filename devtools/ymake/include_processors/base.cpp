@@ -136,11 +136,11 @@ TParserBaseRef MakeAsmParser(TParsersCache* cache) {
 }
 
 TParserBaseRef MakeProtoParser(TParsersCache* cache, TSymbols& symbols) {
-    return new TIncludesProcessor<TString, TProtoIncludesParser, TProtoIncludeProcessor>(cache, symbols);
+    return new TIncludesProcessor<TProtoImport, TProtoIncludesParser, TProtoIncludeProcessor>(cache, symbols);
 }
 
 TParserBaseRef MakeGztParser(TParsersCache* cache, TSymbols& symbols) {
-    return new TIncludesProcessor<TString, TProtoIncludesParser, TGztIncludeProcessor>(cache, symbols);
+    return new TIncludesProcessor<TProtoImport, TProtoIncludesParser, TGztIncludeProcessor>(cache, symbols);
 }
 
 TParserBaseRef MakeLexParser(TParsersCache* cache) {

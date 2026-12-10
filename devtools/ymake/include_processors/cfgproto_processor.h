@@ -5,6 +5,7 @@
 class TCfgprotoIncludeProcessor: public TProtoIncludeProcessor {
 public:
     explicit TCfgprotoIncludeProcessor(TSymbols& symbols);
+    using TProtoIncludeProcessor::ProcessIncludes;
     void ProcessIncludes(TAddDepAdaptor& node,
                          TModuleWrapper& module,
                          TFileView incFileName,
@@ -12,7 +13,7 @@ public:
 
 private:
     void ProcessHIncludes(TVector<TResolveFile>& hResolved,
-                          TVector<TString>& nativeIncludes,
+                          TVector<TProtoImport>& nativeIncludes,
                           TModuleWrapper& module,
                           TFileView incFileName,
                           const TVector<TInclDep>& parsedIncludes) const;
