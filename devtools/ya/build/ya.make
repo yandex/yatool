@@ -1,5 +1,9 @@
 PY3_LIBRARY()
 
+IF (NOT YA_OPENSOURCE)
+    PY_SRCS(pr_beta.py)
+ENDIF()
+
 PY_SRCS(
     build_handler.py
     compilation_database.py
@@ -104,6 +108,7 @@ IF (NOT YA_OPENSOURCE)
         devtools/ya/yalibrary/build_graph_cache
         devtools/ya/yalibrary/checkout
         devtools/ya/yalibrary/diagnostics
+        devtools/ya/yalibrary/yandex/arc
         devtools/ya/yalibrary/yandex/distbuild
         devtools/ya/yalibrary/svn
         devtools/ya/yalibrary/upload

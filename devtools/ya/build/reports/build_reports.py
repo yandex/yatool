@@ -81,6 +81,7 @@ def generate_results_report(builder, *, suites_prepared=False):
             if not os.path.isabs(junit_path):
                 junit_path = os.path.join(output_dir, junit_path)
 
+            os.makedirs(os.path.dirname(junit_path), exist_ok=True)
             instance.create(
                 junit_path,
                 suites,

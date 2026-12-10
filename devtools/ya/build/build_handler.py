@@ -274,6 +274,12 @@ def _can_export_graph(opts):
 def _do_ya_make_impl(params, app_ctx, resources):
     from devtools.ya.build import ya_make
 
+    stand = None
+    if app_config.in_house:
+        from devtools.ya.build import pr_beta
+
+        stand = pr_beta.select(params, os.environ)
+
     distbuild_mock = None
     if distbuild_mock_data_dir := os.environ.get(distbuild_mock_data_dir_env):
         from devtools.ya.build.distbuild_mock import DistbuildMock
@@ -319,6 +325,13 @@ def _do_ya_make_impl(params, app_ctx, resources):
     resources.callback(suite_storage.close_collections, builder.ctx.tests, builder.ctx.stripped_tests)
 
     context_generating_stage.finish()
+
+    if stand is not None and builder.ctx.threads and pr_beta.wants_execution(params):
+        # The local runner consumes server-provided result records and downloads
+        # artifacts. Neither operation belongs to the beta execution contract.
+        if builder.ctx.configure_errors:
+            raise RuntimeError('Beta graph configuration failed; no build was submitted')
+        return stand.run(builder.ctx, params, app_ctx.display)
 
     exit_code = 0
     if getattr(params, 'save_context_to', None) is None:
