@@ -1,4 +1,4 @@
-PY23_LIBRARY()
+PY3_LIBRARY()
 
 PY_SRCS(
     NAMESPACE yalibrary.chunked_queue
@@ -10,11 +10,6 @@ PEERDIR(
     devtools/ya/exts
     contrib/python/pytz
 )
-
-IF(PYTHON2)
-    PEERDIR(contrib/python/pathlib2)
-    PEERDIR(contrib/deprecated/python/typing)
-ENDIF()
 
 END()
 

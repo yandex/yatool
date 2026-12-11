@@ -1,4 +1,4 @@
-PY23_LIBRARY()
+PY3_LIBRARY()
 
 PEERDIR(
     devtools/ya/core/error
@@ -8,12 +8,6 @@ PEERDIR(
     library/python/strings
     library/python/func
 )
-
-IF (PYTHON2)
-    PEERDIR(
-        contrib/deprecated/python/backports.shutil-get-terminal-size
-    )
-ENDIF()
 
 PY_SRCS(
     NAMESPACE yalibrary.status_view
