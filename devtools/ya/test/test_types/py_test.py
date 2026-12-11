@@ -670,6 +670,9 @@ class CheckImportsTestSuite(PyLintTestSuite):
     def smooth_shutdown_signals(self):
         return ["SIGUSR2"]
 
+    def get_global_resources(self):
+        return []
+
 
 class GoFmtTestSuite(PyLintTestSuite):
     def get_type(self):

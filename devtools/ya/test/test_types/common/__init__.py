@@ -144,6 +144,7 @@ class AbstractTestSuite(facility.Suite):
         self.wine_path = None
 
         self.global_resources = self.meta.global_resources.copy()
+        self._test_required_global_resources = set(self.meta.test_required_global_resources)
 
         self.special_runner = ''
         if devtools.ya.test.const.YaTestTags.YtRunner in self.tags:
@@ -1010,6 +1011,12 @@ class AbstractTestSuite(facility.Suite):
         return set()
 
     def get_global_resources(self):
+        if self._test_required_global_resources:
+            return sorted(
+                '::'.join((k, v))
+                for k, v in self.meta.global_resources.items()
+                if k in self._test_required_global_resources
+            )
         # XXX YTADMINREQ-47897 experiment
         if 'ya:strip_global_resources' in self.tags:
             return []

@@ -75,6 +75,7 @@ _META_MAP = [
     ('nyc_resource', None, (_dart_get_resource_by_name, ('NYC-ROOT-VAR-NAME',))),
     ('parallel_tests_within_node_workers', '', (dict.get, ('PARALLEL-TESTS-WITHIN-NODE-WORKERS',))),
     ('python_paths', (), (dict.get, ('PYTHON-PATHS',))),
+    ('test_required_global_resources', (), (dict.get, ('TEST-REQUIRED-GLOBAL-RESOURCES',))),
     ('requirements', (), (dict.get, ('REQUIREMENTS',))),
     ('sbr_uid_ext', None, (dict.get, ('SBR-UID-EXT',))),
     ('script_rel_path', None, (dict.get, ('SCRIPT-REL-PATH',))),
