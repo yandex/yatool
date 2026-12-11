@@ -237,6 +237,22 @@ def configuration_flags(opts, tc, extra_flags):
     return flags
 
 
+_MAX_DUMP_STEM_BYTES = 150
+_DUMP_FILENAME_TRANSLATION = str.maketrans({char: '_' for char in '<>:"/\\|?*' + ''.join(map(chr, range(32)))})
+
+
+def _dump_filename(debug_id: str) -> str:
+    # Platform flags can include paths, including Windows drive letters.
+    filename = debug_id.translate(_DUMP_FILENAME_TRANSLATION)
+    encoded = filename.encode('utf-8')
+    if filename != debug_id or len(encoded) > _MAX_DUMP_STEM_BYTES:
+        suffix = '-' + hashing.md5_value(debug_id)
+        # Drop only an incomplete UTF-8 character at the truncation boundary.
+        prefix = encoded[: _MAX_DUMP_STEM_BYTES - len(suffix)].decode('utf-8', errors='ignore')
+        filename = prefix + suffix
+    return filename + '.txt'
+
+
 class ConfigurationPreparation:
     def __init__(self, opts, source_root, conf_dir, ymake_identity, changelist_generator=None):
         self._opts = opts
@@ -345,13 +361,7 @@ class ConfigurationPreparation:
         if self._opts.dump_file_path:
             assert debug_id
             exts.fs.ensure_dir(self._opts.dump_file_path)
-            # Truncate filename to be sure it can be created on the FS
-            if len(debug_id) > 150:
-                suffix = "-{md5}".format(md5=hashing.md5_value(debug_id))
-                filename = debug_id[: 150 - len(suffix)] + suffix + '.txt'
-            else:
-                filename = debug_id + '.txt'
-            o['dump_file'] = os.path.join(self._opts.dump_file_path, filename)
+            o['dump_file'] = os.path.join(self._opts.dump_file_path, _dump_filename(debug_id))
 
         if self._opts.compress_ymake_output:
             assert self._opts.compress_ymake_output_codec, "Compress codec must be defined"
