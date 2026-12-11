@@ -1139,6 +1139,7 @@ class MDSUploadOptions(Options):
                 hook=SetValueHook(name='mds_token', default_value=lambda _: '[HIDDEN]'),
                 group=MDS_UPLOAD_OPT_GROUP,
             ),
+            EnvConsumer('YA_MDS_TOKEN', help='MDS Basic Auth token', hook=SetValueHook('mds_token')),
             ConfigConsumer('mds'),
         ]
 
