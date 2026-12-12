@@ -8,7 +8,6 @@ import stat
 import time
 
 import build.plugins.lib.nots.package_manager.constants as pm_const
-import build.plugins.lib.nots.package_manager.utils as pm_utils
 from devtools.ya.test.const import COVERAGE_TS_ENV_NAME, Status
 from devtools.ya.test.facility import TestCase
 from devtools.ya.test.system.process import execute
@@ -57,7 +56,6 @@ def get_env(args: CliArgs, report_path: str):
     bindir_node_modules_path = os.path.join(build_dir, pm_const.NODE_MODULES_DIRNAME)
     node_path = [
         bindir_node_modules_path,
-        os.path.join(pm_utils.build_vs_store_path(args.build_root, args.target_path), pm_const.NODE_MODULES_DIRNAME),
         # TODO: remove - no longer needed
         os.path.join(bindir_node_modules_path, pm_const.VIRTUAL_STORE_DIRNAME, pm_const.NODE_MODULES_DIRNAME),
         os.path.join(build_dir, pm_const.VIRTUAL_STORE_DIRNAME, pm_const.NODE_MODULES_DIRNAME),
@@ -111,7 +109,7 @@ def copy_files(src_dir: str, build_dir: str, files: list[str]):
 
 
 def set_inline_script(build_dir: str, script_name: str, command: str):
-    package_json_path = pm_utils.build_pj_path(build_dir)
+    package_json_path = os.path.join(build_dir, pm_const.PACKAGE_JSON_FILENAME)
     with open(package_json_path, "rb") as package_json_file:
         package_json = json.load(package_json_file)
     package_json.setdefault("scripts", {})[script_name] = command
@@ -120,7 +118,7 @@ def set_inline_script(build_dir: str, script_name: str, command: str):
 
 
 def get_script_command(build_dir: str, script_name: str) -> str | None:
-    with open(pm_utils.build_pj_path(build_dir), "rb") as package_json_file:
+    with open(os.path.join(build_dir, pm_const.PACKAGE_JSON_FILENAME), "rb") as package_json_file:
         package_json = json.load(package_json_file)
     return package_json.get("scripts", {}).get(script_name)
 
