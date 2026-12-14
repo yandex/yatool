@@ -19,6 +19,7 @@ PEERDIR(
     devtools/ya/jbuild/gen/makelist_parser2
     devtools/ya/jbuild/gen/node
     devtools/ya/jbuild/idea_templates
+    devtools/ya/yalibrary/fetcher/ufetcher
     devtools/ya/yalibrary/graph
     devtools/ya/yalibrary/rglob
     devtools/ya/yalibrary/vcs
@@ -27,12 +28,6 @@ PEERDIR(
 IF (PYTHON3)
     PEERDIR(
         devtools/ya/yalibrary/tools
-    )
-ENDIF()
-
-IF (NOT YA_OPENSOURCE)
-    PEERDIR(
-        devtools/ya/yalibrary/yandex/sandbox
     )
 ENDIF()
 

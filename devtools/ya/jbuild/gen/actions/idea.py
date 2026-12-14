@@ -6,6 +6,7 @@ import io
 import itertools
 import json
 import shutil
+import tempfile
 import os.path as op
 import xml.etree.ElementTree as et
 import xml.sax.saxutils as saxutils
@@ -15,6 +16,7 @@ import devtools.ya.jbuild.gen.base as base
 import devtools.ya.jbuild.gen.consts as consts
 import devtools.ya.jbuild.gen.node as node
 import devtools.ya.jbuild.gen.makelist_parser2 as mp2
+import yalibrary.fetcher.ufetcher as ufetcher
 import yalibrary.graph.base as graph_base
 import exts.archive as archive
 import exts.fs as fs
@@ -969,6 +971,19 @@ def collect_kotlic_args(by_path, resource_id, plugin_root):
     return plugins, kotlinc_args
 
 
+def _download_kotlin_compiler(
+    plugins_dir: str, resource_id: str, fetcher: ufetcher.universal_fetcher.UniversalFetcher
+) -> None:
+    logger.info('Download kotlin compiler resource')
+    fs.ensure_dir(plugins_dir)
+    with tempfile.TemporaryDirectory(dir=plugins_dir) as tmp:
+        result = fetcher.download(url=f'sbr:{resource_id}', dst_path=tmp, filename='compiler.tar')
+        ufetcher.UFetcherDownloader.handle_error(result)
+        unpacked = os.path.join(tmp, 'unpacked')
+        archive.extract_from_tar(os.path.join(tmp, 'compiler.tar'), unpacked)
+        os.rename(unpacked, os.path.join(plugins_dir, resource_id))
+
+
 def create_directory_based(by_path, project_root, ctx):
     project_root = ctx.opts.idea_files_root or project_root
     if not os.path.exists(os.path.join(project_root, '.idea')):
@@ -1038,20 +1053,11 @@ def create_directory_based(by_path, project_root, ctx):
                 logger.warning("Can't detect kotlin compiler resource, be ready to problems with compiler plugins")
             elif not os.path.exists(os.path.join(project_root, plugins_root, kotlin_resource)):
                 try:
-                    import devtools.ya.yalibrary.yandex.sandbox as sandbox
-
-                    out_path = os.path.join(project_root, '.plugins_root', kotlin_resource)
-                    temp_path = out_path + '_'
-                    logger.info('Download kotlin compiler resource')
-                    sandbox.SandboxClient(token=ctx.opts.sandbox_oauth_token).fetch_from_sandbox(
+                    _download_kotlin_compiler(
+                        plugins_dir=os.path.join(project_root, plugins_root),
                         resource_id=kotlin_resource,
-                        task_id=None,
-                        resource_type=None,
-                        untar=True,
-                        output=temp_path,
-                        overwrite=True,
+                        fetcher=ufetcher.get_ufetcher(oauth_token=ctx.opts.sandbox_oauth_token, with_retries=False),
                     )
-                    shutil.move(temp_path, out_path)
                 except Exception as e:
                     logger.info("Couldn't download kotlin compiler: %s", e)
 

@@ -110,11 +110,13 @@ def get_ufetcher(
     docker_config_path: str | None = None,
     skopeo_binary: str | None = None,
     oauth_token: str | None = None,
+    *,
+    with_retries: bool = True,
 ) -> universal_fetcher.UniversalFetcher:
     # 2.3 + 5 + 12 + 27 + 64 + 148 + 340 + 360
     default_retry_policy = universal_fetcher.RetryPolicy(
-        max_retry_count=9,
-        initial_delay_ms=1_000,
+        max_retry_count=9 if with_retries else 0,
+        initial_delay_ms=1_000 if with_retries else 0,
         use_fixed_delay=False,
         max_delay_ms=360_000,
         backoff_multiplier=2.3,
