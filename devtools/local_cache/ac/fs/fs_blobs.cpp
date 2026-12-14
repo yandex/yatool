@@ -857,7 +857,11 @@ namespace NACCache {
             return;
         }
         for (auto dir : {GetStashDir(OldFile), GetStashDir(NewFile), StashDir_}) {
-            NFs::RemoveRecursive(dir);
+            // Commit/rollback normally leaves these directories empty. Avoid
+            // enumerating them, retaining recursive cleanup for leftovers.
+            if (!NFs::Remove(dir)) {
+                NFs::RemoveRecursive(dir);
+            }
         }
     }
 
