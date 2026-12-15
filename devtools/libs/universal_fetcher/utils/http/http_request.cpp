@@ -2,10 +2,11 @@
 
 #include <util/generic/yexception.h>
 #include <util/stream/file.h>
+#include <util/string/ascii.h>
 
 namespace NUniversalFetcher {
 
-    void DoHttpGetRequest(const TString& url, IOutputStream* output, TRedirectableHttpClient::TOptions options, const THashMap<TString, TString>& headers, THttpHeaders* outHeaders, NThreading::TCancellationToken cancellation) {
+    static void DoGetRequest(const TString& url, IOutputStream* output, TRedirectableHttpClient::TOptions options, const THashMap<TString, TString>& headers, THttpHeaders* outHeaders, NThreading::TCancellationToken cancellation, bool verifyHttps) {
         TStringBuf schemeHostPort = GetSchemeHostAndPort(url);
         TStringBuf scheme("");
         TStringBuf host("unknown");
@@ -14,9 +15,9 @@ namespace NUniversalFetcher {
         TStringBuf relUrl = GetPathAndQuery(url, false);
 
         if (port == 0) {
-            if (scheme.StartsWith("https")) {
+            if (AsciiHasPrefixIgnoreCase(scheme, "https")) {
                 port = 443;
-            } else if (scheme.StartsWith("http")) {
+            } else if (AsciiHasPrefixIgnoreCase(scheme, "http")) {
                 port = 80;
             } else {
                 port = 80;
@@ -29,7 +30,18 @@ namespace NUniversalFetcher {
         options.UseConnectionPool(true);
 
         TRedirectableHttpClient client(options);
+        if (verifyHttps) {
+            client.EnableVerificationForHttps();
+        }
         client.DoGet(relUrl, output, headers, outHeaders, std::move(cancellation));
+    }
+
+    void DoHttpGetRequest(const TString& url, IOutputStream* output, TRedirectableHttpClient::TOptions options, const THashMap<TString, TString>& headers, THttpHeaders* outHeaders, NThreading::TCancellationToken cancellation) {
+        DoGetRequest(url, output, std::move(options), headers, outHeaders, std::move(cancellation), false);
+    }
+
+    void DoVerifiedHttpGetRequest(const TString& url, IOutputStream* output, TRedirectableHttpClient::TOptions options, const THashMap<TString, TString>& headers, THttpHeaders* outHeaders, NThreading::TCancellationToken cancellation) {
+        DoGetRequest(url, output, std::move(options), headers, outHeaders, std::move(cancellation), true);
     }
 
 }

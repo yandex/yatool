@@ -39,6 +39,11 @@ namespace NUniversalFetcher {
             }
         }
 
+        void DoFinish() override {
+            Cancellation_.ThrowIfTokenCancelled();
+            FileOutput_.Finish();
+        }
+
     private:
         TFileOutput FileOutput_;
         TCancellationToken Cancellation_;

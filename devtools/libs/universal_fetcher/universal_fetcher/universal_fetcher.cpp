@@ -206,6 +206,12 @@ namespace NUniversalFetcher {
                         }
                     }
                 }
+            } catch (const TUnsettledProcessError&) {
+                // The attempt directory remains owned by an unconfirmed writer.
+                attempt.Result = {.Status = EFetchStatus::InternalError,
+                    .Error = "Process completion could not be confirmed",
+                    .CleanupError = "Temporary files retained for an unsettled process",
+                    .WritersUnsettled = true};
             } catch (const NThreading::TOperationCancelledException&) {
                 attempt.Result = cooperative
                     ? TFetchResult{.Status = EFetchStatus::Cancelled, .Error = "Fetch has been cancelled"}
@@ -218,7 +224,7 @@ namespace NUniversalFetcher {
             }
 
             attempt.CleanupError.Swap(attempt.Result.CleanupError);
-            if (tempDir) {
+            if (tempDir && !attempt.Result.WritersUnsettled) {
                 try {
                     RemoveDirWithContents(tempDir->Name());
                 } catch (...) {

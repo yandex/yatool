@@ -14,6 +14,7 @@
 #include <util/generic/ptr.h>
 #include <util/generic/vector.h>
 #include <util/datetime/base.h>
+#include <stdexcept>
 
 namespace NUniversalFetcher {
 
@@ -60,6 +61,7 @@ namespace NUniversalFetcher {
         TVector<TTransportRequest> TransportHistory{};
         NJson::TJsonMap Attrs{};
         TMaybe<TString> CleanupError{};
+        bool WritersUnsettled = false;
 
         void ToJson(NJson::TJsonValue&) const;
     };
@@ -97,6 +99,13 @@ namespace NUniversalFetcher {
     };
 
     using TFetcherPtr = TAtomicSharedPtr<IFetcher>;
+
+    // A process may still own its destination. Callers must preserve temporary
+    // files and propagate this terminal error without retry or fallback.
+    class TUnsettledProcessError final: public std::runtime_error {
+    public:
+        using std::runtime_error::runtime_error;
+    };
 
     class IProcessRunner {
     public:
