@@ -270,8 +270,6 @@ namespace NCachesPrivate {
                 if (item.Pid.CheckProcess()) {
                     return false /* retry */;
                 }
-                // Mutate request.
-                item.Pid = TProcessUID();
             }
 
             auto start = TInstant::Now();
@@ -281,7 +279,9 @@ namespace NCachesPrivate {
                 DropProcStats_.UpdateStats(end - start, pid, Log_);
             };
 
-            auto stats = RunningStmts_.DropDeadProc(rowid);
+            // Another cleaner may have removed the sampled row or reused its id.
+            // Resolve the process identity again inside the removal transaction.
+            auto stats = RunningStmts_.DropDeadProc(item.Pid);
             LOGGER_CHECKED_GENERIC_LOG(Log_, TRTYLogPreprocessor, TLOG_INFO, "INFO[RP]") << "Dropped dead process from DB (" << rowid << "), stats: " << stats << Endl;
             GCHandler_.WakeUpGC();
             return true /* done */;
