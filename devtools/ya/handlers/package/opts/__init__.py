@@ -21,6 +21,15 @@ PYTHON_WHEEL_SUBGROUP = devtools.ya.core.yarg.Group('Python wheel', 8)
 SQUASHFS_SUBGROUP = devtools.ya.core.yarg.Group('Squashfs', 9)
 
 
+class _ForceClassicPackageRunner(devtools.ya.core.yarg.BaseHook):
+    def __call__(self, options: devtools.ya.core.yarg.Options, value: str) -> None:
+        if value == '1':
+            options.larry_addr = None
+            options.use_distbuild = False
+            options.yt_local_warming_runner = 'classic'
+            options.yt_local_warming_report = None
+
+
 class PackageOperationalOptions(devtools.ya.core.yarg.Options):
     def __init__(self):
         self.artifactory_password_path = None
@@ -67,6 +76,11 @@ class PackageOperationalOptions(devtools.ya.core.yarg.Options):
     @staticmethod
     def consumer():
         return [
+            devtools.ya.core.yarg.EnvConsumer(
+                'YATOOL_PACKAGE_FORCE_CLASSIC',
+                help='Ignore configured package executors without overriding explicit CLI flags',
+                hook=_ForceClassicPackageRunner(),
+            ),
             devtools.ya.core.yarg.ArgConsumer(
                 names=['--publish-to'],
                 help='Publish package to the specified dist',
@@ -395,7 +409,32 @@ class PackageOperationalOptions(devtools.ya.core.yarg.Options):
                 "If you experience problems, run 'ya dump debug last' and remove ~/.ya directory."
             )
 
-    def postprocess2(self, params):
+    def postprocess2(self, params: devtools.ya.core.yarg.Options) -> None:
+        if params.use_distbuild:
+            distbuild_from_cli = getattr(params, '_distbuild_from_cli', False)
+            if distbuild_from_cli and not params._larry_runner_from_cli:
+                params.larry_addr = None
+            elif params._larry_runner_from_cli and not distbuild_from_cli:
+                params.use_distbuild = False
+        local_larry_heater = not params.use_distbuild and params.yt_local_warming_runner == 'larry-sync'
+        if params.yt_store_exclusive and (params.larry_addr is not None or local_larry_heater):
+            raise devtools.ya.core.yarg.ArgsValidatingException('--yt-store-exclusive is not supported with Larry')
+        if (
+            params.larry_addr is not None
+            and params.bazel_remote_warming_manifest is not None
+            and params.dist_cache_evict_cached
+            and not params.bazel_remote_warming
+        ):
+            raise devtools.ya.core.yarg.ArgsValidatingException(
+                'A Larry Bazel manifest with --dist-cache-evict-cached requires --bazel-remote-warming'
+            )
+        selects_yt_results = (params.larry_addr is not None and params.yt_replace_result) or (
+            local_larry_heater and (params.yt_replace_result or params.dist_cache_evict_cached)
+        )
+        if selects_yt_results and params.yt_store and not params.yt_readonly and params.bazel_remote_store:
+            raise devtools.ya.core.yarg.ArgsValidatingException(
+                'Larry Package YT result selection cannot use a Bazel store; disable Bazel with --no-bazel-remote-store'
+            )
         if params.raw_package_path and not params.raw_package:
             params.raw_package = True
         # old params compatibility

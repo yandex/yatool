@@ -14,11 +14,20 @@ def is_grpc_address(address: str | None) -> bool:
     return address is not None and address.startswith(('grpc:', 'sync:'))
 
 
+def _validate_publication_file_size(options: object) -> None:
+    max_file_size = getattr(options, 'dist_cache_max_file_size', 0)
+    if isinstance(max_file_size, bool) or not isinstance(max_file_size, int) or not 0 <= max_file_size < 2**64:
+        raise yarg.ArgsValidatingException(
+            '--dist-cache-max-file-size must be a nonnegative 64-bit size for Larry publication'
+        )
+
+
 def validate_yt_publication_selection(address, options):
     if not getattr(options, 'yt_store', False) or getattr(options, 'yt_readonly', True):
         return
     if not address.startswith('sync:'):
         raise yarg.ArgsValidatingException('YT publication requires an isolated sync Larry address')
+    _validate_publication_file_size(options)
     warming = getattr(options, 'yt_local_warming_runner', 'classic') == 'larry-sync'
     if not warming:
         if getattr(options, 'yt_store_crit', None) is not None:
@@ -47,9 +56,13 @@ def validate_bazel_publication_selection(address: str | None, options: object) -
         raise yarg.ArgsValidatingException('--bazel-remote-put requires an isolated sync Larry address')
     if getattr(options, 'clear_build', False):
         raise yarg.ArgsValidatingException('Forced execution cannot be combined with Bazel publication')
-    max_file_size = getattr(options, 'dist_cache_max_file_size', 0)
-    if type(max_file_size) is not int or not 0 <= max_file_size < 2**64:
-        raise yarg.ArgsValidatingException('--dist-cache-max-file-size must be a nonnegative 64-bit size for Larry')
+    _validate_publication_file_size(options)
+
+
+class _SetLarryRunnerFromCli(yarg.SetValueHook):
+    def __call__(self, options: yarg.Options, address: str) -> None:
+        super().__call__(options, address)
+        options._larry_runner_from_cli = True
 
 
 class YtLocalWarmingRunnerOptions(yarg.Options):
@@ -79,6 +92,7 @@ class LarryOptions(YtLocalWarmingRunnerOptions):
     def __init__(self) -> None:
         super().__init__()
         self.larry_addr = None
+        self._larry_runner_from_cli = False
         self.yt_local_warming_report = None
         self.bazel_warming_repair_root: str | None = None
         self.larry_requested_addr = None
@@ -113,7 +127,7 @@ class LarryOptions(YtLocalWarmingRunnerOptions):
                     'These YT restrictions do not apply with --no-yt-store. '
                     'See devtools/ya/build/larry_client/README.md for YT profile compatibility.'
                 ),
-                hook=yarg.SetValueHook('larry_addr'),
+                hook=_SetLarryRunnerFromCli('larry_addr'),
                 group=groups.LARRY_OPT_GROUP,
                 visible=yarg.HelpLevel.INTERNAL,
             ),

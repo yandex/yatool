@@ -619,7 +619,8 @@ class CacheFactory:
             allow_go=self._opts.yt_store_allow_go,
             cleanup_put_archive=getattr(self._opts, 'yt_store_async_put', False),
         )
-        if getattr(self._opts, 'yt_local_warming_runner', 'classic') == 'larry-sync':
+        larry_heater_requested = getattr(self._opts, 'yt_local_warming_runner', 'classic') == 'larry-sync'
+        if larry_heater_requested or yt_local_warming.requires_direct_yt_selection(self._opts):
             self.warming_yt_profile = yt_local_warming.YtSelectionProfile(
                 store,
                 self._opts.yt_proxy,
@@ -943,7 +944,7 @@ def replace_dist_cache_results(graph, opts, dist_cache, app_ctx):
     orig_result = set(graph['result'])
 
     def suitable(node):
-        return is_dist_cache_suitable(node, orig_result, opts)
+        return is_dist_cache_suitable(node=node, result=orig_result, opts=opts)
 
     def check(node):
         app_ctx.state.check_cancel_state()
@@ -1048,7 +1049,7 @@ def compute_predictive_build_statistics(graph, dist_cache, opts, local_cache=Non
             return False
         if not dist_cache.fits(node):
             return False
-        if not is_dist_cache_suitable(node, orig_results, opts):
+        if not is_dist_cache_suitable(node=node, result=orig_results, opts=opts):
             return False
         return bool(dist_cache.has(node_uid))
 
@@ -1106,7 +1107,7 @@ def replace_yt_results(graph, opts, dist_cache, *, evlog_writer: tp.Callable[...
         ):
             return True
 
-        return is_dist_cache_suitable(node, original_results, opts)
+        return is_dist_cache_suitable(node=node, result=original_results, opts=opts)
 
     first_pass = []
     for node in graph['graph']:
@@ -1216,6 +1217,35 @@ class Context:
         graph_output=None,
         last_failed_selection: dict[str, int] | None = None,
     ):
+        with contextlib.ExitStack() as on_failure:
+            self._initialize(
+                opts=opts,
+                app_ctx=app_ctx,
+                graph=graph,
+                tests=tests,
+                stripped_tests=stripped_tests,
+                configure_errors=configure_errors,
+                make_files=make_files,
+                graph_output=graph_output,
+                last_failed_selection=last_failed_selection,
+                on_failure=on_failure,
+            )
+            on_failure.pop_all()
+
+    def _initialize(
+        self,
+        opts,
+        app_ctx,
+        graph,
+        tests,
+        stripped_tests,
+        configure_errors,
+        make_files,
+        *,
+        graph_output,
+        last_failed_selection: dict[str, int] | None,
+        on_failure: contextlib.ExitStack,
+    ) -> None:
         self._timer = timer = exts.timer.Timer('context_creation')
         context_creation_stage = stager.start('context_creation')
 
@@ -1252,6 +1282,7 @@ class Context:
 
         other_build_notifier = core_async.CancellableTimer(notify_locked, 1.0)
         other_build_notifier.start(cancel_on=lambda: self.lock())
+        on_failure.callback(self.unlock)
 
         self.threads = self.opts.build_threads
 
@@ -1372,6 +1403,10 @@ class Context:
         self.total_nodes_before_strip = len(self.graph.get('graph', []))
 
         warming_probe_uid = self.graph['graph'][0]['uid'] if self.graph['graph'] else None
+        if self.total_nodes_before_strip and yt_local_warming.requires_direct_yt_selection(opts):
+            self.larry_yt_selection_profile = yt_local_warming.require_prepared_yt_selection(
+                opts, self.dist_cache, self._cache_factory.warming_yt_profile, warming_probe_uid
+            )
         warming_results = None
         if self.warming_manifest is not None or opts.bazel_remote_warming:
             warming_results = select_bazel_warming_results(self.graph, opts, self.dist_cache, self.warming_manifest)
@@ -2542,6 +2577,7 @@ class YaMake:
                             )
                         sandbox_token = self.app_ctx.fetcher_params[2] or ''
                         diagnostics = DiagnosticOptions.from_build_options(self.opts)
+                        yt_selection_profile = getattr(self.ctx, 'larry_yt_selection_profile', None)
                         from devtools.libs.limits.python import limits
 
                         client = LarryClient(
@@ -2562,7 +2598,11 @@ class YaMake:
                                     self.opts,
                                     CacheFactory._read_bazel_password,
                                     address=address,
-                                    read_yt_token=lambda: get_yt_token(self.opts),
+                                    read_yt_token=lambda: (
+                                        yt_selection_profile.token
+                                        if yt_selection_profile is not None
+                                        else get_yt_token(self.opts)
+                                    ),
                                 )
                             ),
                             warming_report_path=getattr(self.opts, 'yt_local_warming_report', None),
@@ -2888,6 +2928,24 @@ class YaMake:
                 suite.add_suite_error("[[bad]]skipped due to a failed build[[warn]]", const.Status.SKIPPED)
                 broken_deps = True
         return broken_deps
+
+
+def run_build_with_warming_manifest(builder: YaMake) -> int:
+    """Save final PUT outcomes after runner teardown, keeping interrupted runs incomplete."""
+    try:
+        exit_code = builder.go()
+        warming_manifest = getattr(builder.ctx, 'warming_manifest', None)
+        if warming_manifest is not None:
+            warming_manifest.finish(exit_code)
+        return exit_code
+    except BaseException:
+        try:
+            warming_manifest = getattr(builder.ctx, 'warming_manifest', None)
+            if warming_manifest is not None:
+                warming_manifest.checkpoint()
+        except Exception:
+            logger.warning('Failed to save interrupted Bazel warming manifest', exc_info=True)
+        raise
 
 
 def merge_pgo_profiles(profiles):

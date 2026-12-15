@@ -172,7 +172,12 @@ def _do_build(build_info, params, arcadia_root, app_ctx, parsed_package, formatt
 
     # TODO: This is very bad. Need to automatically copy all copiable parameters from params to merged_opts
 
-    merged_opts = devtools.ya.core.yarg.merge_opts(devtools.ya.build.build_opts.ya_make_options())
+    merged_opts = devtools.ya.core.yarg.merge_opts(
+        devtools.ya.build.build_opts.ya_make_options(
+            include_larry_options=False, resolved_cache_params=params, resolved_use_distbuild=params.use_distbuild
+        )
+        + devtools.ya.build.build_opts.yt_local_warming_runner_options()
+    )
     merged_opts.export_to_maven = build_info.get("maven-export", False)
     merged_opts.dump_sources = build_info.get("sources", False)
     merged_opts.disable_flake8_migrations = params.disable_flake8_migrations
@@ -226,6 +231,7 @@ def _do_build(build_info, params, arcadia_root, app_ctx, parsed_package, formatt
     build_options.vcs_file = params.vcs_file
     build_options.be_verbose = params.be_verbose
     build_options.custom_build_directory = params.custom_build_directory
+    build_options.requested_build_directory = params.requested_build_directory
     build_options.content_uids = params.content_uids
     if app_config.in_house:
         build_options.use_distbuild = params.use_distbuild
@@ -337,26 +343,20 @@ def _do_build(build_info, params, arcadia_root, app_ctx, parsed_package, formatt
     build_options.statistics_out_dir = params.statistics_out_dir
 
     for i in [
-        "auto_clean_results_cache",
-        "build_cache",
-        "build_cache_conf",
-        "build_cache_master",
-        "cache_codec",
-        "cache_size",
-        "cache_stat",
+        "bazel_warming_repair_root",
         "custom_fetcher",
         "executor_address",
         "fetcher_params",
         "junit_args",
-        "link_threads",
+        "larry_addr",
+        "larry_environment_whitelist",
+        "larry_local_cache",
+        "larry_proactive_update_interval",
+        "larry_requested_addr",
+        "larry_test_environment_whitelist",
         "local_executor",
-        "new_store",
-        "new_store_ttl",
         "output_style",
         "pytest_args",
-        "strip_cache",
-        "strip_symlinks",
-        "symlinks_ttl",
         "test_disable_timeout",
         "test_log_level",
         "test_params",
@@ -366,12 +366,7 @@ def _do_build(build_info, params, arcadia_root, app_ctx, parsed_package, formatt
         "test_type_filters",
         "tests_filters",
         "tests_retries",
-        "tools_cache",
-        "tools_cache_bin",
-        "tools_cache_conf",
-        "tools_cache_gl_conf",
-        "tools_cache_ini",
-        "tools_cache_master",
+        "yt_local_warming_report",
     ]:
         setattr(build_options, i, getattr(params, i))
 
@@ -379,41 +374,14 @@ def _do_build(build_info, params, arcadia_root, app_ctx, parsed_package, formatt
         build_options.custom_version = version.format(**formatters)
     if release_version := getattr(params, "release_version"):
         build_options.release_version = release_version.format(**formatters)
-    build_options.yt_store = params.yt_store
-    build_options.yt_proxy = params.yt_proxy
-    build_options.yt_dir = params.yt_dir
-    build_options.yt_token = params.yt_token
-    build_options.yt_readonly = params.yt_readonly
-    build_options.yt_max_cache_size = params.yt_max_cache_size
-    build_options.yt_store_ttl = params.yt_store_ttl
-    build_options.yt_store_codec = params.yt_store_codec
-    build_options.yt_store_threads = params.yt_store_threads
-    build_options.yt_store_refresh_on_read = params.yt_store_refresh_on_read
-    build_options.yt_create_tables = params.yt_create_tables
-    build_options.yt_store_retry_time_limit = params.yt_store_retry_time_limit
-    build_options.yt_store_allow_go = params.yt_store_allow_go
-    build_options.yt_store_init_timeout = params.yt_store_init_timeout
-    build_options.yt_store_prepare_timeout = params.yt_store_prepare_timeout
-    build_options.yt_store_crit = params.yt_store_crit
-    # heater options
-    build_options.yt_store_wt = params.yt_store_wt
+    if build_options.larry_addr is not None or build_options.yt_local_warming_runner == 'larry-sync':
+        if build_options.use_distbuild:
+            build_options.yt_selection_credential_matches_package = bool(build_options.yt_token) or (
+                (build_options.oauth_token or None) == (params.oauth_token or None)
+            )
+        else:
+            build_options.oauth_token = params.oauth_token
     build_options.eager_execution = params.eager_execution
-    build_options.yt_replace_result = params.yt_replace_result
-    build_options.yt_replace_result_add_objects = params.yt_replace_result_add_objects
-    build_options.dist_cache_evict_binaries = params.dist_cache_evict_binaries
-    build_options.dist_cache_evict_bundles = params.dist_cache_evict_bundles
-    build_options.dist_cache_evict_cached = params.dist_cache_evict_cached
-
-    build_options.bazel_remote_store = params.bazel_remote_store
-    build_options.dist_store_threads = params.dist_store_threads
-    build_options.bazel_remote_baseuri = params.bazel_remote_baseuri
-    build_options.bazel_remote_timeout = params.bazel_remote_timeout
-    build_options.bazel_remote_username = params.bazel_remote_username
-    build_options.bazel_remote_password = params.bazel_remote_password
-    build_options.bazel_remote_password_file = params.bazel_remote_password_file
-    build_options.bazel_remote_readonly = params.bazel_remote_readonly
-    build_options.bazel_remote_caches = params.bazel_remote_caches
-
     build_options.sandbox_oauth_token = params.sandbox_oauth_token
     if app_config.in_house:
         build_options.use_new_distbuild_client = params.use_new_distbuild_client
@@ -432,7 +400,10 @@ def _do_build(build_info, params, arcadia_root, app_ctx, parsed_package, formatt
     builder = devtools.ya.build.targets_deref.intercept(
         lambda x: devtools.ya.build.ya_make.YaMake(x, app_ctx), build_options
     )
-    builder.go()
+    if build_options.bazel_remote_warming_manifest is None:
+        builder.go()
+    else:
+        devtools.ya.build.ya_make.run_build_with_warming_manifest(builder)
 
     logger.info("Build finished with exit code %d, tests: %s", builder.exit_code, build_options.run_tests)
 
@@ -1399,6 +1370,15 @@ def validate_package_filename(package_filename):
     return True
 
 
+def _validate_single_cache_heater_build(params: devtools.ya.core.yarg.Params, *, build_count: int) -> None:
+    if build_count > 1 and any(
+        (params.yt_local_warming_report, params.bazel_remote_warming_manifest, params.bazel_warming_repair_root)
+    ):
+        raise YaPackageException(
+            'A Cache heater report, Bazel manifest, or Bazel repair export requires a single package and build'
+        )
+
+
 @timeit
 def do_package(params):
     import app_ctx  # XXX: get via args
@@ -1496,6 +1476,11 @@ def do_package(params):
         if not params.build_only and params.yt_replace_result:
             raise YaPackageException("--yt-replace-result option is allowed with --build-only or --no-yt-write-through")
 
+        if not params.build_only and params.bazel_remote_warming:
+            raise YaPackageException("--bazel-remote-warming requires --build-only with ya package")
+
+        _validate_single_cache_heater_build(params, build_count=len(params.packages))
+
         for package_file in params.packages:
             logger.debug("Creating package: %s", package_file)
             package_params = copy.copy(params)
@@ -1537,6 +1522,13 @@ def do_package(params):
                                 build_info["output_root"] = os.path.join(output_root, build_key)
                                 builds[build_key] = build_info
 
+                        _validate_single_cache_heater_build(
+                            params,
+                            build_count=sum(
+                                bool(params.build_debian_scripts or build_info.get("targets"))
+                                for build_info in builds.values()
+                            ),
+                        )
                         for build_info in builds.values():
                             if params.build_debian_scripts:
                                 if 'targets' not in build_info:

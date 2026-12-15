@@ -208,25 +208,6 @@ def do_ya_make(params):
     return _do_ya_make(params, app_ctx)
 
 
-def _run_build_with_warming_manifest(builder):
-    """Save final PUT outcomes after runner teardown, keeping interrupted runs incomplete."""
-    try:
-        exit_code = builder.go()
-        # go() has joined upload workers and released build roots.
-        warming_manifest = getattr(builder.ctx, 'warming_manifest', None)
-        if warming_manifest is not None:
-            warming_manifest.finish(exit_code)
-        return exit_code
-    except BaseException:
-        try:
-            warming_manifest = getattr(builder.ctx, 'warming_manifest', None)
-            if warming_manifest is not None:
-                warming_manifest.checkpoint()
-        except Exception:
-            logger.warning('Failed to save interrupted Bazel warming manifest', exc_info=True)
-        raise
-
-
 def _do_ya_make(params, app_ctx):
     with contextlib.ExitStack() as resources:
         return _do_ya_make_impl(params, app_ctx, resources)
@@ -336,7 +317,7 @@ def _do_ya_make_impl(params, app_ctx, resources):
     exit_code = 0
     if getattr(params, 'save_context_to', None) is None:
         with stager.scope('build'):
-            exit_code = _run_build_with_warming_manifest(builder)
+            exit_code = ya_make.run_build_with_warming_manifest(builder)
         if builder.misc_build_info_dir:
             with stager.scope('dump_results'):
                 context = context or ya_make.BuildContext(builder)

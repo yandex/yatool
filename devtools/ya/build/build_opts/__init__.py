@@ -72,6 +72,7 @@ from devtools.ya.core.yarg import (
     SetAppendHook,
     DEVELOPERS_OPT_GROUP,
     Options,
+    Params,
     FreeArgConsumer,
     ExtendHook,
     SetConstAppendHook,
@@ -2890,6 +2891,14 @@ class DistCacheOptions(DistCacheSetupOptions):
         self.bazel_remote_warming_run_id = None
         self.bazel_remote_warming_persistence_config = None
 
+    @classmethod
+    def from_resolved_params(cls, params: Params) -> Options:
+        """Keep package CLI overrides when the inner build parses without its arguments."""
+        options = Options()
+        for name in cls().params().as_dict():
+            setattr(options, name, getattr(params, name))
+        return options
+
     @staticmethod
     def consumer():
         return (
@@ -2921,7 +2930,10 @@ class DistCacheOptions(DistCacheSetupOptions):
                 ConfigConsumer('dist_cache_evict_cached'),
                 ArgConsumer(
                     ['--dist-cache-evict-test-runs'],
-                    help='Exclude test results from Bazel cache reads and writes',
+                    help=(
+                        'Exclude test results from Bazel cache reads and writes '
+                        'and from ordinary YT Cache heater result selection'
+                    ),
                     hook=SetConstValueHook('dist_cache_evict_test_runs', True),
                     group=YT_CACHE_CONTROL_GROUP,
                     visible=HelpLevel.ADVANCED,
@@ -3795,9 +3807,18 @@ def ya_make_options(  # compat
     build_type='debug',
     enable_locking=False,
     include_link_priority_options: bool = False,
+    include_larry_options=True,
+    *,
+    resolved_cache_params: Params | None = None,
+    resolved_use_distbuild: bool | None = None,
 ):
     lock_options = [YaMakeLockOptions()] if enable_locking else []
     link_options = [LinkPriorityOptions()] if include_link_priority_options else []
+    cache_options = (
+        DistCacheOptions()
+        if resolved_cache_params is None
+        else DistCacheOptions.from_resolved_params(resolved_cache_params)
+    )
     return (
         [
             ShowHelpOptions(),
@@ -3872,7 +3893,7 @@ def ya_make_options(  # compat
             LogFileOptions(),
             EventLogFileOptions(),
             StdoutOptions(),
-            DistCacheOptions(),
+            cache_options,
             SharedCacheOptions(),
             YWarnModeOptions(warn_mode),
             JavaSpecificOptions(),
@@ -3889,8 +3910,11 @@ def ya_make_options(  # compat
             DumpDebugOptions(),
             CompressYmakeOutputOptions(),
         ]
-        + distbs_options(use_distbuild=use_distbuild)
-        + larry_options()
+        + distbs_options(
+            use_distbuild=use_distbuild if resolved_use_distbuild is None else resolved_use_distbuild,
+            read_build_method_config=resolved_use_distbuild is None,
+        )
+        + (larry_options() if include_larry_options else [])
         + checkout_options()
         + svn_checkout_options()
         + build_graph_cache_config_opts()
@@ -3917,7 +3941,7 @@ def svn_checkout_options():
     ]
 
 
-def distbs_options(use_distbuild=False):
+def distbs_options(use_distbuild=False, *, read_build_method_config: bool = True):
     mock_distbs = False
     try:
         from devtools.ya.build.build_opts import distbs
@@ -3942,7 +3966,7 @@ def distbs_options(use_distbuild=False):
         ]
     else:
         return [
-            distbs.BuildMethodOptions(use_distbuild=use_distbuild),
+            distbs.BuildMethodOptions(use_distbuild=use_distbuild, read_config=read_build_method_config),
             distbs.RemoteGenGraphOptions(),
             distbs.DistbsOptions(),
         ]
