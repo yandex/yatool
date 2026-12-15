@@ -52,6 +52,13 @@ namespace NACDigest {
         return TStreamDigest{calc.Final(), totalSize};
     }
 
+    TString GetFileDigestUid(TStringBuf contentDigest, ui32 mode) {
+        TStringStream ss;
+        ss << contentDigest;
+        ss << "mode: " << Hex(mode);
+        return GetStreamDigest(ss).AsHexString();
+    }
+
     TFileDigest GetFileDigest(const TFsPath& fileName, TString contentDigest) {
         TFileStat stat{fileName, true /* no follow*/};
         if (stat.IsNull()) {
@@ -72,10 +79,7 @@ namespace NACDigest {
             size = digest.DataSize();
         }
 
-        TStringStream ss;
-        ss << contentDigest;
-        ss << "mode: " << Hex(stat.Mode);
-        return {contentDigest, GetStreamDigest(ss).AsHexString(), size};
+        return {contentDigest, GetFileDigestUid(contentDigest, stat.Mode), size};
     }
 
     TString GetBufferDigest(const char* ptr, size_t size) {

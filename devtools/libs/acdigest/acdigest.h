@@ -45,6 +45,8 @@ namespace NACDigest {
     };
 
     TStreamDigest GetStreamDigest(IInputStream& in, size_t limit = 0);
+    // Same UID encoding for a known content digest and observed file mode; no IO.
+    TString GetFileDigestUid(TStringBuf contentDigest, ui32 mode);
     TFileDigest GetFileDigest(const TFsPath& fileName, TString contentDigest = {});
     TString GetBufferDigest(const char* ptr, size_t size);
 }
