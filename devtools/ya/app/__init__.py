@@ -594,7 +594,7 @@ def configure_profiler_support(ctx):
 # TODO: kuzmich321@ (ufetcher) remove when full migration to universal fetcher completed
 def configure_use_universal_fetcher_everywhere(app_ctx):
     should_use = getattr(app_ctx.params, 'use_universal_fetcher_everywhere', False)
-    yield should_use
+    yield bool(should_use)
 
 
 def configure_docker_config_path(app_ctx):

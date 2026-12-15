@@ -1,10 +1,12 @@
 import base64
 import logging
 import os
+import stat
 import sys
 import collections
 import shutil
 
+import app_config
 from exts import http_client
 
 from library.python import unique_id, func
@@ -15,11 +17,31 @@ from devtools.libs.yaplatform.python.platform_map import get_resource_dir_name
 
 from devtools.ya.core import config
 
+import yalibrary.fetcher.common as fetcher_common
 from yalibrary.fetcher.uri_parser import parse_resource_uri, get_mapped_parsed_uri_and_info
 
 from .common import RENAME, UNTAR, ProgressPrinter, clean_dir, deploy_tool
 
 from .cache_helper import install_resource
+
+
+def use_uf_for_resources(opts: object, resource_type: str) -> bool:
+    """Default to the DistBuild broker for direct Sandbox downloads without a task token."""
+    setting = getattr(opts, 'use_universal_fetcher_everywhere', False)
+    if setting is not None:
+        return bool(setting)
+    if resource_type != 'sbr' or config.has_mapping() or not app_config.in_house or sys.platform != 'linux':
+        return False
+
+    # Match FindDistBuildBrokerSocket: an inherited path can be stale or outside the task mount namespace.
+    path = os.environ.get('DISTBUILD_FETCHER_SOCKET')
+    # A task token may grant access to secure resources unavailable to the worker.
+    if not path or fetcher_common.get_sandbox_token():
+        return False
+    try:
+        return stat.S_ISSOCK(os.stat(path).st_mode)
+    except OSError:
+        return False
 
 
 class MissingResourceError(Exception):

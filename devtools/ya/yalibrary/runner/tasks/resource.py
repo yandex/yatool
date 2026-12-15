@@ -4,6 +4,7 @@ import logging
 import time
 
 import devtools.ya.core.error
+import yalibrary.fetcher.resource_fetcher as resource_fetcher
 import yalibrary.worker_threads as worker_threads
 
 from devtools.ya.yalibrary.active_state import Cancelled
@@ -64,7 +65,6 @@ class PrepareResource(object):
 
         self._parsed_uri = None
         self._resource_display = None
-        self._shloud_use_universal_fetcher = getattr(ctx.opts, 'use_universal_fetcher_everywhere', False)
 
         self._download_transport = "unknown"
 
@@ -158,13 +158,14 @@ class PrepareResource(object):
     def fetch(self):
         accepted_resource_types = frozenset(['sbr', 'http', 'https', 'ext', 'docker'])
         resource_type = self.parsed_uri.resource_type
+        use_uf = resource_fetcher.use_uf_for_resources(self._ctx.opts, resource_type)
 
         assert resource_type in accepted_resource_types, 'Resource schema {} not in accepted ({})'.format(
             resource_type, ', '.join(sorted(accepted_resource_types))
         )
 
         def progress_callback(downloaded, total_size):
-            if not self._shloud_use_universal_fetcher:
+            if not use_uf:
                 self._ctx.state.check_cancel_state()
 
             self._progress_info.set_total(total_size)
@@ -188,7 +189,7 @@ class PrepareResource(object):
                 self._ctx.state,
                 install_params=(fetcher_common.FIXED_NAME, False),
                 keep_directory_packed=True,
-                force_universal_fetcher=self._shloud_use_universal_fetcher,
+                force_universal_fetcher=use_uf,
                 docker_config_path=self._patterns.get('DOCKER_CONFIG_PATH'),
             )
             where = os.path.abspath(res.where)

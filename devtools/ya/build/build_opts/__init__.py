@@ -2166,7 +2166,8 @@ class YWarnModeOptions(Options):
 
 class UniversalFetcherOptions(Options):
     def __init__(self):
-        self.use_universal_fetcher_everywhere = False
+        # By default, use the DistBuild broker for Sandbox resources when the local runner has no token.
+        self.use_universal_fetcher_everywhere: bool | None = None
         self.use_universal_fetcher_for_dist_results = False
 
     @staticmethod

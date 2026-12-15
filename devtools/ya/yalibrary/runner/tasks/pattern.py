@@ -42,7 +42,6 @@ class PreparePattern(object):
         self._exit_code = 0
         self._build_root = build_root
         self._execution_log = execution_log
-        self._shloud_use_universal_fetcher = getattr(ctx.opts, 'use_universal_fetcher_everywhere', False)
 
         self._download_transport = "unknown"
 
@@ -88,11 +87,12 @@ class PreparePattern(object):
             resource_type = 'http'
 
         strip_prefix = resource_desc.get('strip_prefix')
+        use_uf = resource_fetcher.use_uf_for_resources(self._ctx.opts, resource_type)
 
         if resource_type in frozenset(['sbr', 'http', 'https', 'docker']):
 
             def progress_callback(downloaded, total_size):
-                if not self._shloud_use_universal_fetcher:
+                if not use_uf:
                     self._ctx.state.check_cancel_state()
 
                 self._progress_info.set_total(total_size)
@@ -105,7 +105,7 @@ class PreparePattern(object):
                 progress_callback,
                 self._ctx.state,
                 strip_prefix=strip_prefix,
-                force_universal_fetcher=self._shloud_use_universal_fetcher,
+                force_universal_fetcher=use_uf,
             )
 
             if res.install_stat and res.install_stat.get('multifile'):
