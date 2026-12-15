@@ -18,7 +18,9 @@ PEERDIR(
 )
 
 IF (NOT YA_OPENSOURCE)
+    PY_SRCS(distbuild.pyx)
     PEERDIR(
+        devtools/libs/universal_fetcher/fetchers/distbuild_broker
         devtools/libs/universal_fetcher/fetchers/sandbox_fetcher/registrar
     )
 ENDIF()
