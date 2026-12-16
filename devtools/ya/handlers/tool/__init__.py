@@ -2,6 +2,7 @@ import contextlib
 import functools
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -48,12 +49,15 @@ from yalibrary.fetcher.tool_chain_fetcher import ExtraQuery
 from yalibrary.toolscache import lock_resource, toolscache_enabled
 import devtools.ya.core.config
 import devtools.ya.core.respawn
+from exts.path2 import platform_executable
 import exts.process
 from exts.strtobool import strtobool
 from library.python import windows
 import exts.asyncthread
 
 logger = logging.getLogger(__name__)
+
+_RUNNER_ARG_VARIABLE = re.compile(r'\$\((ROOT|EXECUTABLE)\)')
 
 TOOL_REAL_AND_SUPPOSED_PATHS_ARE_MISSMATCHED_MSG = """Executable for tool `{tool_name}` is not found at {tool_path}.
 You can run ya tool {tool_name} --print-path to check where tool is located on FS.
@@ -465,10 +469,14 @@ def do_tool(params: Params) -> None:
         print(tool.resource_url())
         return
 
-    request = None if toolscache_enabled() else tool.registry_request()
+    if tool.config.runner and not (params.print_path or params.print_toolchain_path):
+        _run_tool_with_runner(params)
+        return
+
+    request = _registry_request(tool)
     if request is not None:
         watchdog = registry_install.InstallationWatchdog(tool.name, registry_install.installation_deadline())
-        launch = _RegistryToolLaunch(params, request, watchdog.deadline)
+        launch = _RegistryToolLaunch(tool, params, request=request, wait_deadline=watchdog.deadline)
         try:
             launch.start(params)
             _run_registry_tool(params, launch, watchdog)
@@ -478,8 +486,105 @@ def do_tool(params: Params) -> None:
         return
 
     # Allow Ctrl-C while the legacy tool is fetched.
-    tool_path = _platform_executable(exts.asyncthread.future(tool.executable)())
+    tool_path = platform_executable(exts.asyncthread.future(tool.executable)())
     _finish_tool(params, tool_path)
+
+
+def _registry_request(tool: tools._XTool) -> registry_install.RegistryRequest | None:
+    return None if toolscache_enabled() else tool.registry_request()
+
+
+def _run_tool_with_runner(params: Params) -> None:
+    tool = params.tool
+    name = tool.config.runner
+    # Check the availability of the parents just as the CLI does when reading each name part.
+    for depth in range(1, len(name)):
+        if tools.xtool(name[:depth]).config.type != tools.ToolType.PARENT:
+            raise tools.ToolResolveException(f"Invalid runner name '{' '.join(name)}' for tool '{tool.name}'")
+    runner = tools.xtool(name, for_platform=params.host_platform or None, force_refetch=params.force_refetch)
+    if runner.config.type == tools.ToolType.PARENT or runner.config.runner:
+        raise tools.ToolResolveException(f"Tool '{runner.name}' cannot be the runner for '{tool.name}'")
+
+    requests = {item: request for item in (tool, runner) if (request := _registry_request(item)) is not None}
+    if not requests:
+        tool_path = platform_executable(exts.asyncthread.future(tool.executable)())
+        runner_path = platform_executable(exts.asyncthread.future(runner.executable)())
+        _finish_tool(params, tool_path, runner=(runner, runner_path))
+        return
+
+    _run_registry_tool_with_runner(params, runner, requests=requests)
+
+
+def _run_registry_tool_with_runner(
+    params: Params, runner: tools._XTool, *, requests: dict[tools._XTool, registry_install.RegistryRequest]
+) -> None:
+    tool = params.tool
+    watchdog = registry_install.InstallationWatchdog(tool.name, registry_install.installation_deadline())
+    launches = {
+        item: _RegistryToolLaunch(item, params, request=request, wait_deadline=watchdog.deadline)
+        for item, request in requests.items()
+    }
+    tool_launch = launches.get(tool)
+    reporter = active_launch = tool_launch or launches[runner]
+    try:
+        for active_launch in launches.values():
+            active_launch.start(params)
+        for _ in range(3):
+            paths: dict[tools._XTool, str] = {}
+            installed: dict[_RegistryToolLaunch, tuple[str, str]] = {}
+            for item in (tool, runner):
+                if launch := launches.get(item):
+                    active_launch = launch
+                    if selection := launch.executable():
+                        installed[launch] = selection
+                        paths[item] = selection[1]
+                        continue
+                    item.use_registry_root(None)
+                    path = launch.run_until_deadline(item.executable)
+                else:
+                    path = active_launch.run_until_deadline(item.executable)
+                paths[item] = platform_executable(path)
+
+            with contextlib.ExitStack() as leases:
+                admissions = []
+                for active_launch, (root, path) in installed.items():
+                    admit = leases.enter_context(active_launch.hold_use(root, path))
+                    if admit is None:
+                        break
+                    admissions.append(admit)
+                else:
+                    try:
+                        _finish_tool(
+                            params,
+                            paths[tool],
+                            runner=(runner, paths[runner]),
+                            registry=tool_launch if tool_launch in installed else None,
+                            report_execution=reporter.report_execution,
+                            launch_context=functools.partial(_admit_registry_launches, admissions),
+                            watchdog=watchdog,
+                        )
+                    except (FileNotFoundError, ArgsValidatingException):
+                        if all(launch.install.is_available(root) for launch, (root, _) in installed.items()):
+                            raise
+                    else:
+                        watchdog.cancel()
+                        return
+        raise registry_install.RegistryInstallError(
+            f'The installed S3 resources for {tool.name} disappeared before launch'
+        )
+    except registry_install.RegistryInstallTimeout:
+        active_launch.report_timeout()
+        raise
+
+
+@contextlib.contextmanager
+def _admit_registry_launches(
+    admissions: list[typing.Callable[[], contextlib.AbstractContextManager[None]]],
+) -> typing.Iterator[None]:
+    with contextlib.ExitStack() as stack:
+        for admit in admissions:
+            stack.enter_context(admit())
+        yield
 
 
 def _run_registry_tool(
@@ -492,21 +597,10 @@ def _run_registry_tool(
             tool.use_registry_root(None)
             break
         root, tool_path = selection
-        with launch.install.hold_use(root, wait_deadline=launch.wait_deadline) as lease:
-            if lease is None:
+        with launch.hold_use(root, tool_path) as admit_launch:
+            if admit_launch is None:
                 continue
             try:
-                tool.use_registry_root(root)
-
-                @contextlib.contextmanager
-                def admit_launch() -> typing.Iterator[None]:
-                    with launch.install.hold_launch(root, wait_deadline=launch.wait_deadline) as available:
-                        if not available:
-                            raise FileNotFoundError(tool_path)
-                        if not windows.on_win():
-                            lease.inherit_on_exec()
-                        yield
-
                 _finish_tool(params, tool_path, registry=launch, launch_context=admit_launch, watchdog=watchdog)
                 watchdog.cancel()
                 return
@@ -518,20 +612,32 @@ def _run_registry_tool(
         raise registry_install.RegistryInstallError(f'The installed S3 tool {tool.name} disappeared before launch')
 
     # A frozen S3 selector may still use the legacy cached metadata path.
-    tool_path = _platform_executable(launch.run_until_deadline(tool.executable))
+    tool_path = platform_executable(launch.run_until_deadline(tool.executable))
     _finish_tool(params, tool_path, watchdog=watchdog)
     watchdog.cancel()
 
 
-def _platform_executable(path: str) -> str:
-    if windows.on_win() and not path.endswith('.exe'):
-        return path + '.exe'
-    return path
+def _resolve_runner_args(tool: tools._XTool, tool_path: str) -> list[str]:
+    executable_substituted = False
+
+    def substitute(match: re.Match[str]) -> str:
+        nonlocal executable_substituted
+        if match[1] == 'ROOT':
+            return tool.toolchain_root()
+        executable_substituted = True
+        return tool_path
+
+    args = [_RUNNER_ARG_VARIABLE.sub(substitute, arg) for arg in tool.config.runner_args]
+    if not executable_substituted:
+        args.append(tool_path)
+    return args
 
 
 class _RegistryToolLaunch:
-    def __init__(self, params: Params, request: registry_install.RegistryRequest, wait_deadline: float) -> None:
-        self.tool = params.tool
+    def __init__(
+        self, tool: tools._XTool, params: Params, *, request: registry_install.RegistryRequest, wait_deadline: float
+    ) -> None:
+        self.tool = tool
         self.install = registry_install.RegistryInstallation(request)
         self.force_refetch = params.force_refetch
         self._printing_path = params.print_path or params.print_toolchain_path
@@ -642,10 +748,32 @@ class _RegistryToolLaunch:
         for root in self.install.local_roots():
             path = self.tool.registry_executable(root)
             if not (self._printing_path and path == root):
-                path = _platform_executable(path)
+                path = platform_executable(path)
             if self._printing_path or os.path.isfile(path):
                 return root, path
         return None
+
+    @contextlib.contextmanager
+    def hold_use(
+        self, root: str, tool_path: str
+    ) -> typing.Iterator[typing.Callable[[], contextlib.AbstractContextManager[None]] | None]:
+        with self.install.hold_use(root, wait_deadline=self.wait_deadline) as lease:
+            if lease is None:
+                yield None
+                return
+
+            self.tool.use_registry_root(root)
+
+            @contextlib.contextmanager
+            def admit_launch() -> typing.Iterator[None]:
+                with self.install.hold_launch(root, wait_deadline=self.wait_deadline) as available:
+                    if not available:
+                        raise FileNotFoundError(tool_path)
+                    if not windows.on_win():
+                        lease.inherit_on_exec()
+                    yield
+
+            yield admit_launch
 
     def _use(self, local: tuple[str, str]) -> tuple[str, str]:
         if not self._did_warn:
@@ -741,7 +869,9 @@ def _finish_tool(
     params: Params,
     tool_path: str,
     *,
+    runner: tuple[tools._XTool, str] | None = None,
     registry: _RegistryToolLaunch | None = None,
+    report_execution: typing.Callable[[dict], None] | None = None,
     launch_context: typing.Callable[[], contextlib.AbstractContextManager[None]] | None = None,
     watchdog: registry_install.InstallationWatchdog | None = None,
 ) -> None:
@@ -768,6 +898,17 @@ def _finish_tool(
         # Preserve YA_SOURCE_ROOT so tools can invoke the ya script from the same source root.
 
         env.update(_useful_env_vars())
+        executable = tool_path
+        if runner is not None:
+            runner_tool, executable = runner
+            if not os.path.isfile(executable):
+                raise ArgsValidatingException(
+                    TOOL_REAL_AND_SUPPOSED_PATHS_ARE_MISSMATCHED_MSG.format(
+                        tool_name=runner_tool.name, tool_path=executable
+                    )
+                )
+            for key, value in runner_tool.environ().items():
+                env[key] = os.pathsep.join(value)
         for key, value in tool.environ().items():
             env[key] = os.pathsep.join(value)
         if tool.name == 'gdb':
@@ -816,11 +957,15 @@ def _finish_tool(
         if registry:
             if not registry.install.is_available(tool.toolchain_root()):
                 raise FileNotFoundError(tool_path)
-            registry.report_execution(event)
+            report_execution = report_execution or registry.report_execution
+        if report_execution is not None:
+            report_execution(event)
         else:
             telemetry.report(ReportTypes.TOOL_EXECUTION, event)
+        if runner is not None:
+            extra_args = [*_resolve_runner_args(tool, tool_path), *extra_args]
         handoff = functools.partial(_checked_exec_handoff, watchdog, launch_context) if watchdog is not None else None
-        exts.process.execve(tool_path, extra_args, env=env, launch_context=handoff)
+        exts.process.execve(executable, extra_args, env=env, launch_context=handoff)
     elif registry:
         raise FileNotFoundError(tool_path)
     else:

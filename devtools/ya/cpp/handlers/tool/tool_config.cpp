@@ -32,6 +32,29 @@ namespace NYa::NTool {
             return result;
         }
 
+        TMaybe<TRunnerConfig> LoadRunner(const NYaConfJson::TToolDescription& tool, const TString& toolName) {
+            if (!tool.Definition) {
+                return Nothing();
+            }
+            const auto& definition = *tool.Definition;
+            if (!definition.Runner && !definition.RunnerArgs) {
+                return Nothing();
+            }
+            if (tool.Type != TOOL_TYPE_SIMPLE || !definition.Runner) {
+                throw yexception() << "runner and runner_args require a simple tool with a runner: '" << toolName << "'";
+            }
+            TVector<TString> parts;
+            if (const auto* name = std::get_if<TString>(&*definition.Runner)) {
+                parts = {*name};
+            } else {
+                parts = std::get<TVector<TString>>(*definition.Runner);
+            }
+            if (parts.empty()) {
+                throw yexception() << "Invalid runner name for tool '" << toolName << "'";
+            }
+            return TRunnerConfig{std::move(parts), definition.RunnerArgs.GetOrElse({})};
+        }
+
         void AddToolChain(
             NYaConfJson::TToolchainsConfig& result,
             const TString& toolName,
@@ -177,7 +200,7 @@ namespace NYa::NTool {
         }
     }
 
-    TToolInvocation LoadToolInvocation(const IConfig& config, const TVector<TString>& args) {
+    TToolInvocation LoadToolInvocation(const IConfig& config, const TVector<TString>& args, bool runnerReference) {
         if (args.empty()) {
             throw yexception() << "Tool name is missing";
         }
@@ -197,7 +220,11 @@ namespace NYa::NTool {
             }
 
             NYaConfJson::TToolConfig toolConfig = LoadToolConfig(data.GetRef());
+            if (runnerReference && toolConfig.Tool.Availability == TOOL_AVAILABILITY_INTERNAL) {
+                throw yexception() << "Tool '" << JoinSeq(' ', nameParts) << "' is for internal use only";
+            }
             if (toolConfig.Tool.Type == TOOL_TYPE_PARENT) {
+                LoadRunner(toolConfig.Tool, JoinSeq(' ', nameParts));
                 if (consumed == args.size()) {
                     throw yexception() << "Parent tool requires a child: '" << JoinSeq(' ', nameParts) << "'";
                 }
@@ -211,10 +238,14 @@ namespace NYa::NTool {
         }
 
         const TString toolName = JoinSeq(' ', nameParts);
+        if (runnerReference && consumed != args.size()) {
+            throw yexception() << "Invalid runner name '" << JoinSeq(' ', args) << "'";
+        }
         NYaConfJson::TToolchainsConfig toolConfig;
         if (newTool->Availability == TOOL_AVAILABILITY_INTERNAL) {
             throw yexception() << "Tool '" << toolName << "' is for internal use only";
         }
+        auto runner = LoadRunner(*newTool, toolName);
         if (newTool->Type == TOOL_TYPE_SIMPLE) {
             toolConfig = MakeSimpleToolConfig(config, nameParts, newTool.GetRef());
         } else {
@@ -226,6 +257,7 @@ namespace NYa::NTool {
             .ToolName = toolName,
             .ToolOptions = TVector<TString>{args.begin() + consumed, args.end()},
             .Config = std::move(toolConfig),
+            .Runner = std::move(runner),
         };
     }
 }

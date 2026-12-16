@@ -27,6 +27,7 @@ from devtools.libs.yaplatform.python.platform_map import get_resource_dir_name
 from devtools.ya.yalibrary import process_identity
 from devtools.ya.yalibrary.singleton_lock.resource import ResourceLock
 from exts import http_client
+from exts.path2 import platform_executable
 from yalibrary import user_agent
 from yalibrary.fetcher import tool_registry
 from yalibrary.fetcher.cache_helper import installed
@@ -171,10 +172,8 @@ class RegistryRequest:
     def has_executable(self, root: Path) -> bool:
         if self.executable is None:
             return True
-        executable = root.joinpath(*self.executable)
-        if os.name == 'nt' and not executable.name.endswith('.exe'):
-            executable = executable.with_name(executable.name + '.exe')
-        return executable.is_file()
+        executable = os.fspath(root.joinpath(*self.executable))
+        return os.path.isfile(platform_executable(executable))
 
     def resolve(self, deadline: float) -> tool_registry.Resource | None:
         if self.resource_id is not None:

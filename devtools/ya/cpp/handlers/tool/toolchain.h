@@ -15,6 +15,11 @@ namespace NYa::NTool {
         NYaConfJson::TToolChainEnv Env;
     };
 
+    struct TToolRunner {
+        TTool Tool;
+        TVector<TString> Args;
+    };
+
     class IToolChainPathGetter {
     public:
         virtual TFsPath GetPath(const TFsPath& toolRoot, const NYaConfJson::TBottle& bottle, const NYaConfJson::TFormula& formula, const TCanonizedPlatform& forPlatform) const = 0;
@@ -22,5 +27,10 @@ namespace NYa::NTool {
     };
 
     TTool GetTool(const IConfig& config, const NYaConfJson::TToolchainsConfig& toolConfig, const TString& toolName, const TCanonizedPlatform& forPlatform);
-    void ExecTool(const IConfig& config, const TTool& tool, TVector<TString> toolOptions, TExecve execve = Execve);
+    void ExecTool(
+        const IConfig& config,
+        const TTool& tool,
+        TVector<TString> toolOptions,
+        const TMaybe<TToolRunner>& runner = Nothing(),
+        TExecve execve = Execve);
 }

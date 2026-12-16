@@ -92,6 +92,25 @@ namespace NYa::NTool {
             return;
         }
 
+        TMaybe<TToolRunner> runner;
+        if (invocation.Runner) {
+            const auto& runnerConfig = *invocation.Runner;
+            auto runnerInvocation = LoadToolInvocation(config, runnerConfig.NameParts, /*runnerReference=*/true);
+            if (runnerInvocation.Runner) {
+                throw yexception() << "Tool '" << runnerInvocation.ToolName << "' has its own runner";
+            }
+            auto runnerTool = GetTool(config, runnerInvocation.Config, runnerInvocation.ToolName, forPlatform);
+            for (const TTool* dependency : {&tool, &runnerTool}) {
+                if (!dependency->ToolPath.IsFile()) {
+                    throw yexception() << "File for tool '" << dependency->ToolName << "' doesn't exist: " << dependency->ToolPath;
+                }
+            }
+            if (runnerTool.ToolChainPath != tool.ToolChainPath) {
+                toolsCache->Notify(runnerTool.ToolChainPath);
+            }
+            runner = TToolRunner{std::move(runnerTool), runnerConfig.Args};
+        }
+
         toolsCache.reset();
 
         if (!NSnowden::ReportingDisabled(expandedArgs)) {
@@ -104,7 +123,7 @@ namespace NYa::NTool {
                 invocation.ToolOptions);
         }
 
-        ExecTool(config, tool, invocation.ToolOptions);
+        ExecTool(config, tool, std::move(invocation.ToolOptions), runner);
     }
 
     struct TToolHandler: public IYaHandler {

@@ -622,6 +622,8 @@ class _ToolConfig:
         host_platforms: list[str] | None = None,
         toolchains: dict[str, typing.Any] | None = None,
         bottles: dict[str, typing.Any] | None = None,
+        runner: tuple[str, ...] = (),
+        runner_args: tuple[str, ...] = (),
         **kwargs: typing.Any,  # swallow unknown config attributes
     ) -> None:
         self.name_parts = name_parts
@@ -640,6 +642,8 @@ class _ToolConfig:
         self.tags = tags
         self.toolchains = toolchains or {}
         self.bottles = bottles or {}
+        self.runner = runner
+        self.runner_args = runner_args
 
     @property
     def name(self) -> str:
@@ -692,6 +696,9 @@ class _ToolConfigReader:
         if raw_tool_cfg:
             tier = self._get_tool_tier(name_parts, raw_tool_cfg=raw_tool_cfg)
             tool_type = raw_tool_cfg.get("type")
+            definition = raw_tool_cfg.get("definition") or {}
+            if tool_type != ToolType.SIMPLE and ("runner" in definition or "runner_args" in definition):
+                raise ToolResolveException(f"runner and runner_args require a simple tool: '{name}'")
             if tool_type == ToolType.SIMPLE:
                 tool_cfg = self._build_simple_tool(raw_tool_cfg, name_parts, with_toolchains=True)
             elif tool_type == ToolType.PARENT:
@@ -932,7 +939,21 @@ class _ToolConfigReader:
     ) -> _ToolConfig:
         toolchains = None
         bottles = None
-        platforms = raw_tool_cfg.get("definition", {}).get("platforms")
+        definition = raw_tool_cfg.get("definition", {})
+        platforms = definition.get("platforms")
+        name = _join_tool_name(name_parts)
+        runner = ()
+        if "runner" in definition:
+            value = definition["runner"]
+            parts = [value] if isinstance(value, str) else value
+            if not isinstance(parts, list) or not parts:
+                raise ToolResolveException(f"Invalid runner name for tool '{name}'")
+            runner = tuple(parts)
+        runner_args = definition.get("runner_args", [])
+        if "runner_args" in definition and not runner:
+            raise ToolResolveException(f"runner_args requires a runner for tool '{name}'")
+        if not isinstance(runner_args, list) or any(not isinstance(arg, str) for arg in runner_args):
+            raise ToolResolveException(f"runner_args must be an array of strings for tool '{name}'")
         if with_toolchains:
             toolchains, bottles, platforms = self._build_toolchains_and_bottles(raw_tool_cfg, name_parts)
         return _ToolConfig(
@@ -941,6 +962,8 @@ class _ToolConfigReader:
             toolchains=toolchains,
             bottles=bottles,
             host_platforms=sorted(platforms) if platforms else None,
+            runner=runner,
+            runner_args=tuple(runner_args),
             **raw_tool_cfg,
         )
 

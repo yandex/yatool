@@ -40,6 +40,7 @@ IF (AUTOCHECK)
         coding-agent  # devtools/support_tools/AI/skills/*/evals/llm
         jstyle  # devtools/ya/handlers/jstyle/tests/acceptance
         print_args  # devtools/ya/yalibrary/tools/tests/acceptance
+        print_args_with_runner  # devtools/ya/handlers/tool/tests/acceptance
         python
         python3
         run_python_udf  # devtools/ya/handlers/nile/tests/acceptance

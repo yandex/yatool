@@ -10,6 +10,14 @@ def normpath(path):
     return path
 
 
+def platform_executable(path):
+    if library.python.windows.on_win() and not path.lower().endswith('.exe'):
+        candidate = path + '.exe'
+        if os.path.isfile(candidate):
+            return candidate
+    return path
+
+
 def abspath(path, base=None, expand_user=False):
     if expand_user:
         path = os.path.expanduser(path)

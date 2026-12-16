@@ -109,13 +109,16 @@ namespace NYa::NYaConfJson {
     using TToolChains = THashMap<TString, TToolChain>;
 
     using TSimpleToolExecutable = std::variant<TString, TVector<TString>>;
+    using TToolRunnerName = std::variant<TString, TVector<TString>>;
 
     struct TSimpleToolDefinition {
         Y_EDL_MEMBERS(
             ((TMaybe<TFormula>) Formula),
             ((TMaybe<TVector<TString>>) Platforms),
             ((TMaybe<TSimpleToolExecutable>) Executable),
-            ((TToolChainEnv) Env)
+            ((TToolChainEnv) Env),
+            ((TMaybe<TToolRunnerName>) Runner),
+            ((TMaybe<TVector<TString>>) RunnerArgs, "runner_args")
         )
 
         Y_EDL_DEFAULT_MEMBER((NYa::NEdl::TBlackHole) Unknown)
