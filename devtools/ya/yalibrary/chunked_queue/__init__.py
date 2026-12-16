@@ -137,6 +137,14 @@ class StopConsume(Exception):
     pass
 
 
+class PauseConsume(Exception):
+    """Keep the current chunk and suspend this consumer after releasing its lock."""
+
+    def __init__(self, delay: float) -> None:
+        super().__init__(delay)
+        self.delay = delay
+
+
 class BaseQueue(object):
     def __init__(self):
         self._active_chunk_items = 0
@@ -350,6 +358,8 @@ class ChunkedQueue(BaseQueue):
             except StopConsume:
                 self.logger.debug("Consumer asks to stop")
                 return False
+            except PauseConsume:
+                raise
             except Exception:
                 pass
             else:
@@ -383,38 +393,43 @@ class ChunkedQueue(BaseQueue):
 
             self._work = True
 
-        last_send_time = time.time()
-
-        if first_check:
-            if not self.consume(consumer):
-                return
-
-        if should_stop is not None and should_stop():
-            if not self.consume(consumer):
-                return
-            if should_stop():
-                self.consume(consumer)
-                return
-
+        next_send = time.monotonic() + send_time_s
+        due = first_check
+        paused = False
         while True:
+            if due:
+                paused = False
+                next_send = time.monotonic() + send_time_s
+                try:
+                    if not self.consume(consumer):
+                        break
+                except PauseConsume as pause:
+                    # Even a pause shorter than the poll interval must reach
+                    # the stop checks before the next scheduled attempt.
+                    paused = True
+                    next_send = time.monotonic() + pause.delay
+
+            try:
+                if should_stop is not None and should_stop():
+                    # Preserve both shutdown checks, but don't retry a paused
+                    # transport during either of the final drains.
+                    if not paused and not self.consume(consumer):
+                        break
+                    if should_stop():
+                        if not paused:
+                            self.consume(consumer)
+                        break
+            except PauseConsume as pause:
+                paused = True
+                next_send = time.monotonic() + pause.delay
+
             with self._condition:
                 if self._work is False:
                     break
                 self._condition.wait(timeout=check_time_s)
                 if self._work is False:
                     break
-
-            if chunk_size <= self._active_chunk_items or last_send_time + send_time_s < time.time():
-                last_send_time = time.time()
-                if not self.consume(consumer):
-                    break
-
-            if should_stop is not None and should_stop():
-                if not self.consume(consumer):
-                    break
-                if should_stop():
-                    self.consume(consumer)
-                    break
+            due = time.monotonic() >= next_send or (not paused and chunk_size <= self._active_chunk_items)
 
     def stop(self):
         try:
