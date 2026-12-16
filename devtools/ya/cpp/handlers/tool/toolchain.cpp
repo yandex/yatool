@@ -33,7 +33,6 @@ namespace NYa::NTool {
             constexpr TStringBuf executableVariable = "$(EXECUTABLE)";
             TVector<TString> args;
             args.reserve(runner.Args.size() + 1 + toolOptions.size());
-            bool executableSubstituted = false;
             for (TStringBuf remaining : runner.Args) {
                 TString expanded;
                 for (size_t pos = remaining.find("$("); pos != TStringBuf::npos; pos = remaining.find("$(")) {
@@ -43,7 +42,6 @@ namespace NYa::NTool {
                         expanded += tool.ToolChainPath.GetPath();
                     } else if (remaining.SkipPrefix(executableVariable)) {
                         expanded += tool.ToolPath.GetPath();
-                        executableSubstituted = true;
                     } else {
                         expanded += '$';
                         remaining.Skip(1);
@@ -52,7 +50,7 @@ namespace NYa::NTool {
                 expanded += remaining;
                 args.push_back(std::move(expanded));
             }
-            if (!executableSubstituted) {
+            if (runner.Args.empty()) {
                 args.push_back(tool.ToolPath.GetPath());
             }
             args.insert(args.end(), toolOptions.begin(), toolOptions.end());

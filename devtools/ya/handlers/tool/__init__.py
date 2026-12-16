@@ -618,19 +618,16 @@ def _run_registry_tool(
 
 
 def _resolve_runner_args(tool: tools._XTool, tool_path: str) -> list[str]:
-    executable_substituted = False
+    runner_args = tool.config.runner_args
+    if not runner_args:
+        return [tool_path]
 
     def substitute(match: re.Match[str]) -> str:
-        nonlocal executable_substituted
         if match[1] == 'ROOT':
             return tool.toolchain_root()
-        executable_substituted = True
         return tool_path
 
-    args = [_RUNNER_ARG_VARIABLE.sub(substitute, arg) for arg in tool.config.runner_args]
-    if not executable_substituted:
-        args.append(tool_path)
-    return args
+    return [_RUNNER_ARG_VARIABLE.sub(substitute, arg) for arg in runner_args]
 
 
 class _RegistryToolLaunch:
