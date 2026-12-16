@@ -97,9 +97,9 @@ public:
     void PrintHeader(IOutputStream& out, const TOutputOptions& options, const TEventState& eventState) const;
 
     TString ToString() const {
-        TStringStream buff;
+        TStdStringOutputStream buff;
         Print(buff);
-        return buff.Str();
+        return std::move(buff).ToTString();
     }
 
     void FullSaveToBuffer(TBufferOutput& buf) const {
