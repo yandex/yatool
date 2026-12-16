@@ -130,7 +130,7 @@ namespace NYa {
                     }
                 }
 
-                const TString prefix = Join('/', YA_TOOLS_RESOURCE_PREFIX, path.GetPath(), "");
+                const TString prefix = Join('/', YA_TOOLS_RESOURCE_PREFIX, JoinSeq('/', path.PathSplit()), "");
                 NResource::TResources resources;
                 NResource::FindMatch(prefix, &resources);
 
@@ -157,7 +157,7 @@ namespace NYa {
                     }
                 }
 
-                const TString resourcePath = Join('/', YA_TOOLS_RESOURCE_PREFIX, path.GetPath());
+                const TString resourcePath = Join('/', YA_TOOLS_RESOURCE_PREFIX, JoinSeq('/', path.PathSplit()));
                 TString data;
                 if (NResource::FindExact(resourcePath, &data)) {
                     DEBUG_LOG << "Load tool config from resource: " << resourcePath << "\n";

@@ -17,8 +17,41 @@
 #include <util/generic/yexception.h>
 #include <util/system/env.h>
 
+#ifdef _win_
+    #include <util/charset/wide.h>
+    #include <util/system/error.h>
+    #include <util/system/winint.h>
+
+    #include <algorithm>
+    #include <string>
+#endif
+
 namespace NYa::NTool {
     namespace {
+        TString NormalizePrintedPath(const TString& path) {
+#ifdef _win_
+            const auto utf16 = UTF8ToWide(path);
+            std::wstring widePath(utf16.begin(), utf16.end());
+            std::replace(widePath.begin(), widePath.end(), L'\\', L'/');
+            const int length = static_cast<int>(widePath.size());
+            // Match Python's os.path.normcase before printing the path with forward slashes.
+            const int lowerLength = LCMapStringEx(
+                LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, widePath.data(), length, nullptr, 0, nullptr, nullptr, 0);
+            if (!lowerLength) {
+                throw TSystemError() << "Cannot normalize tool path";
+            }
+            std::wstring lowerPath(lowerLength, L'\0');
+            if (!LCMapStringEx(
+                    LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE,
+                    widePath.data(), length, lowerPath.data(), lowerLength, nullptr, nullptr, 0)) {
+                throw TSystemError() << "Cannot normalize tool path";
+            }
+            return WideToUTF8(lowerPath.data(), lowerPath.size());
+#else
+            return path;
+#endif
+        }
+
         void ProcessDoubleDashes(TToolInvocation& invocation, bool swallowDoubleDash) {
             auto& opts = invocation.ToolOptions;
             if (opts.empty()) {
@@ -83,7 +116,7 @@ namespace NYa::NTool {
             return;
         }
         if (options.PrintPath) {
-            Cout << tool.ToolPath << Endl;
+            Cout << NormalizePrintedPath(tool.ToolPath.GetPath()) << Endl;
             toolsCache->Lock(tool.ToolChainPath);
             if (!NSnowden::ReportingDisabled(expandedArgs)) {
                 NSnowden::EnsureDaemon(config);

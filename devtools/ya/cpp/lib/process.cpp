@@ -12,19 +12,55 @@
 #endif
 
 namespace NYa {
+#ifdef _win_
+    namespace {
+        TString QuoteWindowsArgument(TStringBuf argument) {
+            TString result;
+            result.reserve(argument.size() + 2);
+            result.push_back('"');
+
+            size_t backslashes = 0;
+            for (const char character : argument) {
+                if (character == '\\') {
+                    ++backslashes;
+                    continue;
+                }
+
+                result.append(character == '"' ? backslashes * 2 + 1 : backslashes, '\\');
+                result.push_back(character);
+                backslashes = 0;
+            }
+
+            result.append(backslashes * 2, '\\');
+            result.push_back('"');
+            return result;
+        }
+    }
+#endif
+
     void Execve(const TFsPath& bin, const TVector<TString>& args, const THashMap<TString, TString>& env, const TFsPath& cwd) {
 #ifdef _win_
         // Windows _exec is broken: https://stackoverflow.com/a/44551025/1838079
         // Use explicit process starting
         auto opts = TShellCommandOptions()
             .SetUseShell(false)
-            .SetQuoteArguments(true)
+            .SetQuoteArguments(false)
             .SetInputStream(nullptr)
             .SetInheritOutput(true)
             .SetInheritError(true);
         opts.Environment = env;
 
-        TShellCommand cmd(bin.GetPath(), TList<TString>{args.begin(), args.end()}, opts, cwd);
+        TString commandLine = QuoteWindowsArgument(bin.GetPath());
+        for (const auto& arg : args) {
+            commandLine.push_back(' ');
+            if (arg.empty() || arg.find_first_of(" \t\"") != TString::npos) {
+                commandLine.append(QuoteWindowsArgument(arg));
+            } else {
+                commandLine.append(arg);
+            }
+        }
+
+        TShellCommand cmd(commandLine, opts, cwd);
         cmd.Run();
         if (cmd.GetStatus() == TShellCommand::SHELL_ERROR && !cmd.GetExitCode().Defined()) {
             ythrow yexception() << "Cannot run program " << bin << ": " << cmd.GetError();
