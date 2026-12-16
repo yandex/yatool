@@ -3,6 +3,7 @@ import sys
 
 import app_config
 
+from devtools.ya.build.build_opts.larry.channel import ManagedChannel
 from devtools.ya.core import yarg
 from devtools.ya.core.yarg import groups
 from devtools.ya.core.yarg.consumers import Consumer
@@ -92,6 +93,8 @@ class LarryOptions(YtLocalWarmingRunnerOptions):
     def __init__(self) -> None:
         super().__init__()
         self.larry_addr = None
+        self.use_larry = None
+        self.larry_managed_channel = ManagedChannel.BETA
         self._larry_runner_from_cli = False
         self.yt_local_warming_report = None
         self.bazel_warming_repair_root: str | None = None
@@ -147,6 +150,7 @@ class LarryOptions(YtLocalWarmingRunnerOptions):
             ),
             yarg.ConfigConsumer('larry_local_cache'),
             yarg.ConfigConsumer('larry_proactive_update_interval'),
+            yarg.ConfigConsumer('use_larry'),
             yarg.ConfigConsumer('larry_betta_addr', hook=yarg.SetValueHook('larry_addr')),
             yarg.ConfigConsumer('larry_environment_whitelist'),
             yarg.ConfigConsumer('larry_test_environment_whitelist'),
@@ -160,6 +164,11 @@ class LarryOptions(YtLocalWarmingRunnerOptions):
             raise yarg.ArgsValidatingException('yt_local_warming_report must be a nonempty path')
         if self.yt_local_warming_report is not None and self.yt_local_warming_runner != 'larry-sync':
             raise yarg.ArgsValidatingException('yt_local_warming_report requires the larry-sync warming runner')
+        if self.use_larry is not None and not self._larry_runner_from_cli:
+            if not isinstance(self.use_larry, str):
+                raise yarg.ArgsValidatingException('use_larry must be a Larry runner address')
+            self.larry_addr = self.use_larry
+            self.larry_managed_channel = ManagedChannel.STABLE
         if self.larry_addr is not None and self.larry_addr.startswith('grpc-sync:'):
             raise yarg.ArgsValidatingException('Use sync: to run a Larry gRPC subprocess')
         if type(self.larry_proactive_update_interval) is not int or self.larry_proactive_update_interval < 0:
@@ -192,7 +201,7 @@ class LarryOptions(YtLocalWarmingRunnerOptions):
             self.larry_requested_addr = self.larry_addr
             self.larry_addr = 'sync:'
 
-        validate_local_runner(self.larry_addr, params)
+        validate_local_runner(self.larry_managed_channel.client_address(self.larry_addr), params)
 
 
 def validate_local_runner(address, params):

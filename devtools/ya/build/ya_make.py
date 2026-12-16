@@ -2523,6 +2523,7 @@ class YaMake:
                     except ImportError:
                         raise devtools.ya.core.yarg.FlagNotSupportedException("--larry-runner is not supported")
 
+                    managed_channel = larry_options.ManagedChannel(self.opts.larry_managed_channel)
                     client_date = release_info.get_release_date()
                     # Capture the entire Larry setup: path resolution, credentials
                     # and option preparation can fail before an adapter exists.
@@ -2530,6 +2531,7 @@ class YaMake:
                         self.app_ctx.dump_debug,
                         self.opts.larry_requested_addr or self.opts.larry_addr,
                         selected_address=self.opts.larry_addr,
+                        managed_channel=managed_channel,
                         transport_version=TRANSPORT_VERSION,
                         client_release_date=client_date.isoformat() if client_date is not None else None,
                         suppressions=self.app_ctx.hide_token,
@@ -2571,6 +2573,7 @@ class YaMake:
                                 raise devtools.ya.core.yarg.ArgsValidatingException(str(error)) from None
                             service_recovery = recovery.ServiceRecovery(
                                 service_paths,
+                                channel=managed_channel,
                                 proactive_update_interval=self.opts.larry_proactive_update_interval,
                                 client_date=release_info.get_release_date,
                                 cache=cache,
@@ -2585,6 +2588,7 @@ class YaMake:
                             self.ctx.graph,
                             self.ctx.src_dir,
                             service_recovery=service_recovery,
+                            managed_channel=managed_channel,
                             debug_store=self.app_ctx.dump_debug,
                             debug_report=report,
                             debug_suppressions=self.app_ctx.hide_token,
@@ -2597,7 +2601,7 @@ class YaMake:
                                 else from_build_options(
                                     self.opts,
                                     CacheFactory._read_bazel_password,
-                                    address=address,
+                                    address=managed_channel.client_address(address),
                                     read_yt_token=lambda: (
                                         yt_selection_profile.token
                                         if yt_selection_profile is not None

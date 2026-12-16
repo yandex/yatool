@@ -25,6 +25,7 @@ class _ForceClassicPackageRunner(devtools.ya.core.yarg.BaseHook):
     def __call__(self, options: devtools.ya.core.yarg.Options, value: str) -> None:
         if value == '1':
             options.larry_addr = None
+            options.use_larry = None
             options.use_distbuild = False
             options.yt_local_warming_runner = 'classic'
             options.yt_local_warming_report = None
