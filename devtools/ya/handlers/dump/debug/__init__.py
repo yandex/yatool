@@ -2,14 +2,18 @@ import datetime
 import itertools
 import logging
 import os
+import stat
+import tempfile
 import typing
 
 import exts.hashing
 import exts.fs
 import exts.archive
 import exts.yjson
+import zstandard
 
 from devtools.ya.build.build_opts import SandboxAuthOptions
+from devtools.ya.build.larry_diagnostics import sanitize_saved_report
 
 from devtools.ya.core.yarg import (
     Options,
@@ -36,7 +40,7 @@ try:
 except ImportError:
     dump_upload = None
 
-from yalibrary.debug_store.processor import DumpItem, DumpProcessor
+from yalibrary.debug_store.processor import DumpItem, DumpProcessor, bundle_relative_path
 
 import devtools.ya.app
 
@@ -198,15 +202,22 @@ def do_dump_debug(params):
         for folder, chunk in itertools.product(('logs', 'evlogs'), (today, yesterday))
     ]
 
+    evlog_dirs = [path for key, path in additional_paths if key.startswith('evlogs_from_')]
     item.load()
 
     larry_report = item.debug_bundle_data.get('larry_diagnostics')
     if larry_report is not None:
-        from devtools.ya.build.larry_service import diagnostics as larry_diagnostics
-        from devtools.ya.core import sec
+        try:
+            from devtools.ya.build.larry_service.diagnostics import collect
+        except ModuleNotFoundError as error:
+            if error.name not in ('devtools.ya.build.larry_service', 'devtools.ya.build.larry_service.diagnostics'):
+                raise
+            item.debug_bundle_data['larry_diagnostics'] = sanitize_saved_report(larry_report)
+        else:
+            from devtools.ya.core import sec
 
-        suppressions = sec.mine_suppression_filter(item.debug_bundle_data)
-        item.debug_bundle_data['larry_diagnostics'] = larry_diagnostics.collect(larry_report, suppressions=suppressions)
+            suppressions = sec.mine_suppression_filter(item.debug_bundle_data)
+            item.debug_bundle_data['larry_diagnostics'] = collect(larry_report, suppressions=suppressions)
 
     _decompress_evlog_if_needed(item)
 
@@ -274,6 +285,9 @@ def do_dump_debug(params):
         move_paths=move_paths,
         path_to_repro=path,
         fully_restored_repo=fully_restored_repo,
+        sanitize_copies=lambda root, copies: _sanitize_bundle_evlogs(
+            root, copies, evlog_dirs, (item.path, item.debug_bundle_data.get('evlog_file'))
+        ),
     )
 
     # In OPENSOURCE version we do not upload anything and just create archive file
@@ -296,6 +310,80 @@ def do_dump_debug(params):
 
     dump_upload.upload(item, params, app_ctx)
     return 0
+
+
+def _sanitize_bundle_evlogs(workdir, copies, directories, selected):
+    workdir_real = workdir.resolve()
+
+    def in_workdir(path):
+        try:
+            return path.resolve().is_relative_to(workdir_real)
+        except (OSError, RuntimeError):
+            return False
+
+    def copied_path(source, kind):
+        if not isinstance(source, (str, os.PathLike)) or not source:
+            return None
+        relative = bundle_relative_path(source)
+        info = copies.get(str(relative), {})
+        if info.get('type') != kind or info.get('status') not in ('OK', 'ERROR'):
+            return None
+        if os.path.abspath(info['original_path']) != os.path.abspath(source):
+            return None
+        candidate = workdir / relative
+        if in_workdir(candidate):
+            return candidate
+
+    copied_evlogs = set(filter(None, (copied_path(path, 'file') for path in selected)))
+    for directory in directories:
+        if copied := copied_path(directory, 'dir'):
+            copied_evlogs.update(copied.rglob('*'))
+    for path in sorted(copied_evlogs):
+        if not in_workdir(path) or path.is_symlink() or not path.is_file():
+            continue
+        temporary = None
+        try:
+            # Directory copies preserve permissions. Make only the staging
+            # parent writable so the sanitized copy can replace the original.
+            parent = path.parent
+            mode = parent.stat().st_mode
+            if not mode & stat.S_IWUSR:
+                parent.chmod(stat.S_IMODE(mode) | stat.S_IWUSR)
+            # Windows will refuse to replace or remove a read-only file.
+            if os.name == 'nt':
+                mode = path.stat().st_mode
+                if not mode & stat.S_IWUSR:
+                    path.chmod(stat.S_IMODE(mode) | stat.S_IWUSR)
+            has_records = False
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+                temporary = Path(file.name)
+                compressed = evlog_lib.is_compressed(str(path))
+                stream = zstandard.ZstdCompressor(level=1).stream_writer(file, closefd=False) if compressed else file
+                with stream:
+                    for record in evlog_lib.EvlogReader(str(path)):
+                        value = record.get('value')
+                        if (
+                            record.get('namespace') == 'dump_debug'
+                            and isinstance(value, dict)
+                            and value.get('key') == 'larry_diagnostics'
+                        ):
+                            report = value.get('value')
+                            if not isinstance(report, dict):
+                                continue
+                            value['value'] = sanitize_saved_report(report)
+                        stream.write((exts.yjson.dumps(record) + '\n').encode())
+                        has_records = True
+            if not has_records and path.stat().st_size:
+                raise ValueError('Nonempty evlog contains no readable records')
+            temporary.replace(path)
+        except Exception:
+            # The bundle must not retain an unsanitized copy after a read or write failure.
+            path.unlink()
+            logging.warning("Omitting unreadable event log from debug bundle: %s", path.name)
+            yield path
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
 
 def _decompress_evlog_if_needed(item):

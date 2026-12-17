@@ -156,7 +156,13 @@
 <h3>Files</h3>
 
 {% for local_path, info in files | sort_files_info %}
-    <div>{{ info.orig_key }}: <a href="{{ local_path }}{{ '?force_text_mode=1' if info.type == 'file' else '' }}">{{ info.original_path }}</a>: {{ info.status }} ({{ info.type }})</div>
+    <div>{{ info.orig_key }}:
+    {% if info.status == 'OMITTED' %}
+        {{ info.original_path }}
+    {% else %}
+        <a href="{{ local_path }}{{ '?force_text_mode=1' if info.type == 'file' else '' }}">{{ info.original_path }}</a>
+    {% endif %}
+    : {{ info.status }} ({{ info.type }})</div>
 {% endfor %}
 
 <h3>Resources</h3>

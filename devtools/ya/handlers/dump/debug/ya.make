@@ -5,8 +5,10 @@ PY_SRCS(
 )
 
 PEERDIR(
+    contrib/python/zstandard
     devtools/ya/app
     devtools/ya/build/build_opts
+    devtools/ya/build/larry_diagnostics
     devtools/ya/core/common_opts
     devtools/ya/core/logger
     devtools/ya/core/config

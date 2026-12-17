@@ -17,6 +17,11 @@ from library.python import windows
 import yalibrary.evlog as evlog_lib
 
 
+def bundle_relative_path(path: str | os.PathLike) -> Path:
+    absolute = Path(os.path.abspath(path))
+    return absolute.relative_to(absolute.anchor)
+
+
 class JsonEncoder(json.JSONEncoder):
     def default(self, o):
         if isinstance(o, Path):
@@ -136,6 +141,7 @@ class BaseDumpItem:
         is_last: bool = True,
         path_to_repro: str | None = None,
         fully_restored_repo: bool = False,
+        sanitize_copies: tp.Callable[[Path, tp.Mapping[str, dict]], tp.Iterable[Path]] | None = None,
     ) -> Path:
         assert self.workdir is not None
         additional_paths = additional_paths or []
@@ -143,6 +149,7 @@ class BaseDumpItem:
 
         exts.fs.ensure_removed(str(self.workdir))
         self.workdir.mkdir(parents=True, exist_ok=True)
+        workdir_real = self.workdir.resolve()
 
         if self.debug_bundle_data is None:
             self.load()
@@ -158,14 +165,16 @@ class BaseDumpItem:
 
         paths = list(itertools.chain(self._find_paths(debug_bundle_data), additional_paths))
         for key, item in paths:
-            rel_path_ = item.relative_to(item.parts[0])
+            rel_path_ = bundle_relative_path(item)
             to_ = self.workdir / rel_path_
-            to_.parent.mkdir(parents=True, exist_ok=True)
             _file_info = processed_files[str(rel_path_)]
             _file_info['original_path'] = str(item)
             _file_info['orig_key'] = key
 
             try:
+                if not to_.resolve().is_relative_to(workdir_real):
+                    raise ValueError('Attachment destination escapes the bundle directory')
+                to_.parent.mkdir(parents=True, exist_ok=True)
                 self.logger.debug("Copy from %s to %s", item, to_)
                 if not item.exists():
                     self.logger.debug("Path does not exists: %s", item)
@@ -189,9 +198,13 @@ class BaseDumpItem:
                 _file_info['exception'] = str(e)
 
         for src, dst in move_paths:
-            rel_src = self.workdir / src.relative_to(src.parts[0])
-            rel_dst = self.workdir / dst.relative_to(dst.parts[0])
+            rel_src = self.workdir / bundle_relative_path(src)
+            rel_dst = self.workdir / bundle_relative_path(dst)
             try:
+                if not (
+                    rel_src.resolve().is_relative_to(workdir_real) and rel_dst.resolve().is_relative_to(workdir_real)
+                ):
+                    raise ValueError('Attachment move escapes the bundle directory')
                 shutil.move(rel_src, rel_dst)
                 if str(rel_src) in processed_files:
                     processed_files[str(rel_dst)] = processed_files.pop(str(rel_src))
@@ -199,6 +212,12 @@ class BaseDumpItem:
                 self.logger.warning("File not found: %s, parts %s", rel_src, src.parts[0])
             except Exception:
                 self.logger.exception("Failed to move file from %s to %s", rel_src, rel_dst)
+
+        if sanitize_copies is not None:
+            for omitted in sanitize_copies(self.workdir, processed_files):
+                info = processed_files.get(str(omitted.relative_to(self.workdir)))
+                if info is not None:
+                    info['status'] = 'OMITTED'
 
         try:
             HTMLGenerator(

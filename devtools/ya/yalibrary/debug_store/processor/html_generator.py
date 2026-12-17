@@ -86,7 +86,7 @@ class HTMLGenerator:
         orig_file_name = str(orig_file_name)
 
         for path, item in self.files.items():
-            if item['original_path'] == orig_file_name:
+            if item.get('status') != 'OMITTED' and item['original_path'] == orig_file_name:
                 if item['status'] != 'OK':
                     return None
                 return path
