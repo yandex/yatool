@@ -2551,6 +2551,7 @@ class YaMake:
                             except Exception:
                                 report['error_stage'] = 'resolve_sync_executable'
                                 raise
+                        client_address = managed_channel.client_address(address)
                         service_recovery = None
                         if self.opts.larry_addr == 'local:':
                             from devtools.ya.build.larry_service import configuration, recovery, credentials, paths
@@ -2563,7 +2564,8 @@ class YaMake:
                                 suppressions=self.app_ctx.hide_token,
                             )
                             if sys.platform.startswith('linux') or sys.platform == 'darwin':
-                                if self.opts.yt_store:
+                                # gRPC carries the caller's YT profile even when reusing a beta service.
+                                if self.opts.yt_store and not larry_options.is_grpc_address(client_address):
                                     credentials.prepare_credentials(
                                         service_paths, self.opts, token_resolver=get_yt_token
                                     )
@@ -2601,7 +2603,7 @@ class YaMake:
                                 else from_build_options(
                                     self.opts,
                                     CacheFactory._read_bazel_password,
-                                    address=managed_channel.client_address(address),
+                                    address=client_address,
                                     read_yt_token=lambda: (
                                         yt_selection_profile.token
                                         if yt_selection_profile is not None
