@@ -286,15 +286,9 @@ def remove_nested_dirs(paths):
     return res
 
 
-def get_environ(user_yt_spec):
-    additional_env = user_yt_spec.get("task_spec", {}).get("environment", {})
-    env_copy = os.environ.copy()
-    env_copy.update(additional_env)
-    for key in env_copy.keys():
-        if key in ["TMP", "TMPDIR", "TEMPDIR", "TEMP"]:
-            env_copy[key] = "/var/tmp"
-    env_copy = ["{}={}".format(k, v) for k, v in six.iteritems(env_copy) if k not in ENV_SKIP]
-    return env_copy
+def format_cmd_environ(env: dict[str, str]) -> list[str]:
+    temp_vars = {"TMP", "TMPDIR", "TEMPDIR", "TEMP"}
+    return [f"{key}={'/var/tmp' if key in temp_vars else value}" for key, value in env.items() if key not in ENV_SKIP]
 
 
 def update_operation_fields(operation_fields, user_operation_fields):
@@ -413,38 +407,7 @@ def generate_operation_description(args):
     return title, description, annotations
 
 
-def generate_config_sections(args):
-    exec_logs_dir = args.output_dir
-    exts.fs.ensure_dir(exec_logs_dir)
-    work_dir = run_test.get_test_work_dir(args)
-    user_yt_spec, user_operation_fields = get_user_yt_spec(args.yt_spec_files)
-
-    hdd_path = os.path.join(work_dir, "hdd_path")
-    os.environ["HDD_PATH"] = hdd_path
-
-    yt_output_dir = os.path.join(work_dir, "yt_output")
-    os.environ["YT_OUTPUT"] = yt_output_dir
-
-    # filling cmd section
-    env_copy = get_environ(user_yt_spec)
-    cmd_fields = YtexecConfig.Cmd(
-        args=args.run_test_command,
-        cwd=os.getcwd(),
-        environ=env_copy,
-    )
-
-    # filling exec section
-    exec_fields = YtexecConfig.Exec(
-        job_log=os.path.join(exec_logs_dir, "job.log"),
-        exec_log=os.path.join(exec_logs_dir, "exec.log"),
-        download_script=os.path.join(exec_logs_dir, "download.sh"),
-        readme_file=os.path.join(exec_logs_dir, "README.md"),
-        result_file=os.path.join(exec_logs_dir, "result.json"),
-        prepared_file=os.path.join(exec_logs_dir, "prepared.json"),
-        yt_token_env=setup_yt_token(args),
-    )
-
-    # filling operation section
+def generate_operation_fields(args: argparse.Namespace, *, yt_spec: dict, overrides: dict) -> YtexecConfig.Operation:
     if args.node_timeout:
         # 10s in `max` doesn't carry any meaning, it's there to prevent
         # negative timeout which normally should not occur, operation will most
@@ -480,12 +443,45 @@ def generate_config_sections(args):
         tmpfs_size=args.ram_disk * 1 << 30 or DEFAULT_MEMORY_LIMIT,
         timeout=timeout,
         output_ttl=OUTPUT_TTL,
-        spec_patch=user_yt_spec.get('operation_spec'),
-        task_patch=user_yt_spec.get('task_spec'),
+        spec_patch=yt_spec.get('operation_spec'),
+        task_patch=yt_spec.get('task_spec'),
     )
-    update_operation_fields(operation_fields, user_operation_fields)
+    update_operation_fields(operation_fields, overrides)
     validate_operaion_fields(operation_fields)
-    # filling fs section
+    return operation_fields
+
+
+def generate_config_sections(args: argparse.Namespace) -> YtexecConfig:
+    exec_logs_dir = args.output_dir
+    exts.fs.ensure_dir(exec_logs_dir)
+    work_dir = run_test.get_test_work_dir(args)
+    yt_spec, overrides = get_user_yt_spec(args.yt_spec_files)
+    cmd_env = os.environ.copy()
+    yt_token_env = setup_yt_token(args)
+    operation_fields = generate_operation_fields(args=args, yt_spec=yt_spec, overrides=overrides)
+
+    # The YT job proxy mounts both temporary trees, where nested Porto volumes cannot be bound.
+    volume_root = work_dir
+    if operation_fields.enable_porto and os.path.normpath(work_dir).startswith(("/tmp/", "/var/tmp/")):
+        volume_root = "/ya-test-volumes"
+    coredump_dir = os.path.join(volume_root, "coredump_dir")
+    hdd_path = os.path.join(volume_root, "hdd_path")
+    yt_output_dir = os.path.join(work_dir, "yt_output")
+
+    cmd_env.update((operation_fields.task_patch or {}).get("environment", {}))
+    cmd_env.update(HDD_PATH=hdd_path, YT_OUTPUT=yt_output_dir)
+    cmd_fields = YtexecConfig.Cmd(args=args.run_test_command, cwd=os.getcwd(), environ=format_cmd_environ(cmd_env))
+
+    exec_fields = YtexecConfig.Exec(
+        job_log=os.path.join(exec_logs_dir, "job.log"),
+        exec_log=os.path.join(exec_logs_dir, "exec.log"),
+        download_script=os.path.join(exec_logs_dir, "download.sh"),
+        readme_file=os.path.join(exec_logs_dir, "README.md"),
+        result_file=os.path.join(exec_logs_dir, "result.json"),
+        prepared_file=os.path.join(exec_logs_dir, "prepared.json"),
+        yt_token_env=yt_token_env,
+    )
+
     global_resources_paths = get_global_resources_paths(args)
     extra_tools = (
         '/gdb/bin/gdb',
@@ -511,14 +507,9 @@ def generate_config_sections(args):
         else:
             upload_files.append(data)
 
-    coredump_dir = os.path.join(work_dir, "coredump_dir")
     yt_outputs = [hdd_path, yt_output_dir]
 
-    download_map = {}
-    for o in yt_outputs + [coredump_dir]:
-        download_map[o] = os.path.basename(o)
-
-    outputs = args.outputs
+    download_map = {path: os.path.basename(path) for path in [*yt_outputs, coredump_dir]}
 
     upload_dirs, upload_hashed_dirs = infer_tar_md5(upload_dirs)
 
@@ -526,7 +517,7 @@ def generate_config_sections(args):
         ext4_dirs=[hdd_path],
         yt_outputs=yt_outputs,
         download=download_map,
-        outputs=outputs,
+        outputs=args.outputs,
         upload_tar=upload_dirs,
         upload_hashed_tar=upload_hashed_dirs,
         upload_structure=upload_structure,
@@ -536,7 +527,9 @@ def generate_config_sections(args):
         stderr_file=os.path.join(exec_logs_dir, "stderr"),
     )
 
-    return exec_fields, cmd_fields, operation_fields, fs_fields
+    return YtexecConfig(
+        exec_fields=exec_fields, cmd_fields=cmd_fields, operation_fields=operation_fields, fs_fields=fs_fields
+    )
 
 
 def prepare_toolchain_subset(toolchain_path, target_path):
@@ -829,7 +822,7 @@ def main():
         prepare_toolchain_subset(toolchain, toolchain_subset)
 
     exts.fs.ensure_dir(args.output_dir)
-    ytexec_config = YtexecConfig(*generate_config_sections(args))
+    ytexec_config = generate_config_sections(args)
     run_test.create_empty_outputs(args, overwrite=False)
     conf_path = os.path.join(args.output_dir, "config.yson")
     ytexec_config.dump(conf_path)
