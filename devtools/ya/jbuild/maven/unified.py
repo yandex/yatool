@@ -134,7 +134,7 @@ def populate_contrib_unified(
         project_path = utils.contrib_location(p['artifact'])
         if arcadia.exists(project_path):
             continue
-        project = md.Project('JAVA_CONTRIB')
+        project = md.Project(p['module_type'])
         project_by_path[project_path] = project
 
         # SUBSCRIBER
@@ -460,6 +460,7 @@ def import_unified(
                 'source_file': data.get('source_file'),
                 'includes': extract_artefacts(data.get('managed_imports', []), replace_version),
                 'peerdirs': data['extra_options'].filter_dependencies(peerdirs),
+                'module_type': data['extra_options'].module_type.value,
                 'excludes': [utils.Artifact.from_unified_dict(i['artifact']) for i in data.get('exclusions', [])],
                 'dm': extract_artefacts(data.get('managed_dependencies', []), replace_version),
                 'licenses': my_licenses,

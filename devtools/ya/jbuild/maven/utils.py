@@ -1,6 +1,7 @@
 import six
 
 import attr
+import enum
 import importlib
 import jinja2
 import logging
@@ -50,10 +51,20 @@ class ArtifactUploadError(Exception):
     mute = True
 
 
+class MavenModuleType(enum.Enum):
+    LIBRARY = 'JAVA_CONTRIB'
+    PROCESSOR = 'JAVA_CONTRIB_ANNOTATION_PROCESSOR'
+    PROGRAM = 'JAVA_CONTRIB_PROGRAM'
+
+
 @attr.s(slots=True)
 class MavenImportProject:
     license_transform = attr.ib(default=lambda x: x)
     filter_dependencies = attr.ib(default=lambda x: x)
+    # Plain JAVA_CONTRIB lacks the runnable classpath required by compiler plugins and CLI tools.
+    module_type: MavenModuleType = attr.ib(
+        default=MavenModuleType.LIBRARY, converter=MavenModuleType, on_setattr=attr.setters.convert
+    )
 
 
 class Artifact(object):
@@ -320,12 +331,16 @@ def get_extra_options(arcadia, artifact, tmp_dir):
     if not os.path.exists(yaml_path):
         return MavenImportProject()
 
-    dst_path = os.path.join(tmp_dir, "__init__.py")
+    # A shared path can reuse another artifact's bytecode when size and mtime match.
+    dst_path = os.path.join(tempfile.mkdtemp(dir=tmp_dir), "__init__.py")
     shutil.copy2(yaml_path, dst_path)
 
     spec = importlib.util.spec_from_file_location("yandex_meta", dst_path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except ValueError as error:
+        raise MavenImporterError(f'Invalid Maven import settings in {yaml_path}: {error}') from error
 
     project = None
     for mod_attr in dir(module):
