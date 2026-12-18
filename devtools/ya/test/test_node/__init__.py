@@ -1487,7 +1487,8 @@ def get_suite_self_uid(
         affecting_tags = sorted(t for t in suite.tags if t.startswith(("ya:", "sb:")))
 
         sandbox_resources = testdeps.get_test_sandbox_resources(suite)
-        sandbox_resource_parts = ["sandbox-resource-{}-ro".format(resource.get_id()) for resource in sandbox_resources]
+        # The download depends only on the ID, but the test sees the destination from --sandbox-resource.
+        sandbox_resource_parts = ["sandbox-resource-{}-ro".format(resource) for resource in sandbox_resources]
         ext_sbr_resource_parts = [
             "sandbox-resource-ext-{}-ro".format(resource)
             for resource in testdeps.get_test_ext_sbr_resources(suite, arc_root)
