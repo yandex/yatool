@@ -11,8 +11,9 @@
 #include <util/folder/tempdir.h>
 #include <util/folder/iterator.h>
 #include <util/system/sysstat.h>
+#include <util/random/random.h>
+#include <util/string/cast.h>
 
-#include <optional>
 #include <random>
 
 namespace NUniversalFetcher {
@@ -48,6 +49,30 @@ namespace NUniversalFetcher {
     }
 
     namespace {
+
+        TString CreateAttemptDir(const TFsPath& parent) {
+#ifdef _win_
+            // MakeTempDir rejects paths longer than FILENAME_MAX - 100, even when
+            // CreateDirectoryW can create the directory next to the destination.
+            const auto root = parent.IsAbsolute() ? parent : TFsPath::Cwd() / parent;
+            for (unsigned attempt = 0; attempt < 10; ++attempt) {
+                const auto path = root / ("tmp" + IntToString<16>(RandomNumber<ui32>()));
+                if (NFs::MakeDirectory(path.GetPath())) {
+                    return path.GetPath();
+                }
+                const auto error = LastSystemError();
+                if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS) {
+                    ythrow yexception() << "Cannot create " << path << " (Windows error " << error << ")";
+                }
+            }
+            ythrow yexception() << "Cannot find a free temporary directory name in " << root;
+#else
+            auto dir = TTempDir::NewTempDir(parent.GetPath());
+            TString path = dir.Name();
+            dir.DoNotRemove();
+            return path;
+#endif
+        }
 
         // True when the attempt reached the sandbox data transports and each of them answered with HTTP 5xx.
         // Only the sandbox fetcher reports transport history, so this never holds for other fetchers.
@@ -176,13 +201,12 @@ namespace NUniversalFetcher {
                 return TRetryPolicy::STOP;
             }
 
-            std::optional<TTempDir> tempDir;
+            TString tempDir;
             try {
                 path.MkDirs(MODE0777);
-                tempDir.emplace(TTempDir::NewTempDir(path.DirPath()));
-                // An error removing the temporary files must not escape its destructor.
-                tempDir->DoNotRemove();
-                TDstPath tempPath = TDstPath::FromDirPath(tempDir->Path());
+                // Cleanup below reports errors and skips directories with unsettled writers.
+                tempDir = CreateAttemptDir(path.DirPath());
+                TDstPath tempPath = TDstPath::FromDirPath(tempDir);
                 Chmod(tempPath.DirPath().c_str(), MODE0777);
                 if (path.HasFileName()) {
                     tempPath.SetFileName(path.FileName());
@@ -226,7 +250,7 @@ namespace NUniversalFetcher {
             attempt.CleanupError.Swap(attempt.Result.CleanupError);
             if (tempDir && !attempt.Result.WritersUnsettled) {
                 try {
-                    RemoveDirWithContents(tempDir->Name());
+                    RemoveDirWithContents(tempDir);
                 } catch (...) {
                     TStringBuilder cleanupError;
                     if (attempt.CleanupError) {
