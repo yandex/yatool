@@ -2589,6 +2589,9 @@ class YaMake:
                             callback,
                             self.ctx.graph,
                             self.ctx.src_dir,
+                            callback_requires_files=(
+                                callback.requires_result_files() if isinstance(callback, pr.ResultsListener) else True
+                            ),
                             service_recovery=service_recovery,
                             managed_channel=managed_channel,
                             debug_store=self.app_ctx.dump_debug,

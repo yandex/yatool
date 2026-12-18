@@ -46,6 +46,10 @@ class ResultsListener(abc.ABC):
     def __call__(self, res: dict | None = None, build_stage: dict | None = None) -> None:
         pass
 
+    def requires_result_files(self) -> bool:
+        """Keep files unless the concrete listener explicitly needs only events."""
+        return True
+
     def on_build_finished(self, result: 'build_result.BuildResult') -> None:
         pass
 
@@ -139,6 +143,9 @@ class NodeFailureListener(ResultsListener):
     node never runs and reports nothing, so the marking is transitive.
     """
 
+    def requires_result_files(self) -> bool:
+        return type(self) is not NodeFailureListener
+
     def __init__(self, display, opts, node_index: GraphNodeIndex, reversed_index: ReverseIndex):
         self._display = display
         self._opts = opts
@@ -201,6 +208,10 @@ class NodeFailureListener(ResultsListener):
 
 class BuildResultsListener(ResultsListener):
     _logger = logging.getLogger('BuildResultsListener')
+
+    def requires_result_files(self) -> bool:
+        # Successful build reports use graph metadata, not result-root files.
+        return type(self) is not BuildResultsListener
 
     def __init__(
         self, graph, report_generator, build_root, opts, node_index: GraphNodeIndex, reversed_index: ReverseIndex
@@ -320,6 +331,10 @@ class TestNodeListener(TestResultsListener):
 
         if stream_results:
             self._tests = self._suites.by_uid()
+
+    def requires_result_files(self) -> bool:
+        # Test traces may be consumed during callbacks or report finalization.
+        return type(self) is not TestNodeListener or bool(self._suites)
 
     def __call__(self, res=None, build_stage=None):
         if not self._stream_results:
@@ -492,6 +507,14 @@ class CompositeResultsListener(ResultsListener):
         self._finished = False
         self._closed = False
 
+    def requires_result_files(self) -> bool:
+        if type(self) is not CompositeResultsListener:
+            return True
+        return any(
+            not isinstance(listener, ResultsListener) or listener.requires_result_files()
+            for listener in self._listeners
+        )
+
     def add(self, listener: ResultsListener) -> None:
         self._listeners.append(listener)
 
@@ -529,6 +552,9 @@ class CompositeResultsListener(ResultsListener):
 class FailedNodeListener(ResultsListener):
     NAMESPACE = 'devtools.ya.build.reports.failed_node_info'
     EVENT = 'node-failed'
+
+    def requires_result_files(self) -> bool:
+        return type(self) is not FailedNodeListener
 
     def __init__(self, evlog):
         self._writer = evlog.get_writer(self.NAMESPACE)
