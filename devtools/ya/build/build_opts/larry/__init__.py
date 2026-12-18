@@ -215,6 +215,13 @@ def validate_local_runner(address, params):
     if address == SYNC_ADDRESS and sys.platform not in ('linux', 'darwin', 'win32'):
         raise yarg.ArgsValidatingException('A Larry sync address without a path requires Linux, macOS or Windows')
 
+    if (
+        sys.platform.startswith('linux')
+        and not is_grpc_address(address)
+        and getattr(params, 'set_nice_value_explicit', False)
+    ):
+        raise yarg.ArgsValidatingException('--nice requires a grpc: or sync: Larry address')
+
     if getattr(params, 'yt_store', False) and not is_grpc_address(address):
         # SetValueHook tracks CLI, environment and config assignments even
         # when the explicitly supplied value equals a built-in default.

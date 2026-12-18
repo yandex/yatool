@@ -2516,6 +2516,7 @@ class YaMake:
                         from devtools.ya.build.larry_client.cache_options import from_build_options
                         from yalibrary.runner import called_by_agent
                         from devtools.ya.build.larry_client.build_variables import collect_build_variables
+                        from devtools.ya.build import larry_client
                         from devtools.ya.build.larry_client import release_info
                         from devtools.ya.build.larry_service import diagnostics as debug_report
                         from devtools.ya.build.larry_service import release as service_release
@@ -2585,6 +2586,7 @@ class YaMake:
                         yt_selection_profile = getattr(self.ctx, 'larry_yt_selection_profile', None)
                         from devtools.libs.limits.python import limits
 
+                        client_address = managed_channel.client_address(address)
                         client = LarryClient(
                             callback,
                             self.ctx.graph,
@@ -2627,6 +2629,7 @@ class YaMake:
                             environment_whitelist=self.opts.larry_environment_whitelist,
                             test_environment_whitelist=self.opts.larry_test_environment_whitelist,
                             build_directory=self.opts.requested_build_directory,
+                            nice_increment=larry_client.command_nice_increment(self.opts, client_address),
                             keep_build_roots=self.opts.keep_temps,
                             enforce_output_size=self.opts.limit_build_root_size,
                             max_output_size=limits.get_max_result_size() if self.opts.limit_build_root_size else 0,

@@ -1685,8 +1685,10 @@ class CreateSymlinksOptions(Options):
 
 
 class SetNiceValueOptions(Options):
+    DEFAULT_NICE_VALUE = 10
+
     def __init__(self):
-        self.set_nice_value = 10
+        self.set_nice_value: int | None = None
 
     @staticmethod
     def consumer():
@@ -1694,12 +1696,28 @@ class SetNiceValueOptions(Options):
             ArgConsumer(
                 ['--nice'],
                 help='Set nice value for build processes',
-                hook=SetValueHook('set_nice_value', transform=int),
+                hook=SetValueHook(
+                    'set_nice_value',
+                    transform=int,
+                    default_value=lambda value: SetNiceValueOptions.DEFAULT_NICE_VALUE if value is None else value,
+                ),
                 group=OPERATIONAL_CONTROL_GROUP,
                 visible=HelpLevel.ADVANCED,
             ),
             ConfigConsumer('set_nice_value'),
         ]
+
+    def params(self) -> Params:
+        # Graph generators can read params() directly, without running postprocess().
+        params = super().params()
+        params.set_nice_value_explicit = self.set_nice_value is not None
+        if not params.set_nice_value_explicit:
+            params.set_nice_value = self.DEFAULT_NICE_VALUE
+        return params
+
+    def postprocess2(self, params: Options) -> None:
+        # Validate the actual input even if raw JSON supplied a stale flag.
+        params.set_nice_value_explicit = self.set_nice_value is not None
 
 
 class ShowSavedWarningsOptions(Options):
