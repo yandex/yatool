@@ -30,8 +30,8 @@ def is_enabled(bottle_name=None) -> bool:
     return _get_tool_registry().is_enabled(bottle_name)
 
 
-def get_identity() -> str | None:
-    return _get_tool_registry().get_identity()
+def get_identity(bottle_name: str) -> str | None:
+    return _get_tool_registry().get_identity(bottle_name)
 
 
 def find_resource(bottle_name, query, platforms, *, deadline: float | None = None) -> Resource | None:
@@ -59,34 +59,39 @@ class _ToolRegistry:
     _RESOURCE_ID_HEADER = "x-amz-meta-resource-id"
 
     def __init__(self):
-        self._identity = None
-        if not (registry_name := os.environ.get(_REGISTRY_ENV_NAME)):
+        self._name = os.environ.get(_REGISTRY_ENV_NAME)
+        if not self._name:
             self._enabled = False
             return
-        registry_cfg_path = _REGISTRY_CFG_PATH + "/" + registry_name + ".json"
+        registry_cfg_path = _REGISTRY_CFG_PATH + "/" + self._name + ".json"
         logger.debug("Try to read registry config: %s", registry_cfg_path)
         self._config = devtools.ya.core.config.get_tool_config(registry_cfg_path)
         logger.debug("Registry config is read successfully: %s", registry_cfg_path)
 
         self._base_url = self._config[self._CFG_BASE_URL]
         self._resource_path_template = self._config[self._CFG_RESOURCE_PATH_TEMPLATE]
-        self._bottle_path_template = self._config[self._CFG_BOTTLE_PATH_TEMPLATE]
-        serialized_config = json.dumps(self._config, sort_keys=True, separators=(',', ':')).encode()
-        self._identity = f"{registry_name}:sha256:{hashlib.sha256(serialized_config).hexdigest()}"
+        self._default_bottle_template = self._config[self._CFG_BOTTLE_PATH_TEMPLATE]
         self._enabled = True
 
-    def get_identity(self) -> str | None:
-        return self._identity
+    def get_identity(self, bottle_name: str) -> str | None:
+        if not self.is_enabled(bottle_name):
+            return None
+        source = (bottle_name, self.url(self._resource_path_template), self.url(self._bottle_template(bottle_name)))
+        digest = hashlib.sha256(json.dumps(source, separators=(',', ':')).encode()).hexdigest()
+        return f"{self._name}:sha256:{digest}"
 
     def is_enabled(self, bottle_name=None) -> bool:
         if not self._enabled:
             return False
         return bottle_name is None or bottle_name in self._config.get(self._CFG_BOTTLES, {})
 
+    def _bottle_template(self, bottle_name: str) -> str:
+        config = self._config[self._CFG_BOTTLES][bottle_name]
+        return config.get(self._CFG_BOTTLE_PATH_TEMPLATE) or self._default_bottle_template
+
     def bottle_paths(self, bottle_name: str, query: dict, platforms: list[str]):
         assert self.is_enabled(bottle_name)
-        config = self._config[self._CFG_BOTTLES][bottle_name]
-        template = config.get(self._CFG_BOTTLE_PATH_TEMPLATE) or self._bottle_path_template
+        template = self._bottle_template(bottle_name)
         attributes = query.get("attributes", {}).copy()
         attributes.setdefault("version", "latest")
         for platform in platforms or ("any",):

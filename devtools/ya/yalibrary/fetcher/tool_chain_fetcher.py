@@ -350,7 +350,9 @@ class _ToolChainLatestMatchedResourceFetcher(_ToolChainFetcherImplBase):
         self.__update_interval = params.get('update_interval', self._DEFAULT_UPDATE_INTERVAL)
         self.__force_update = bool(os.environ.get('YA_TOOL_FORCE_UPDATE'))
         self.__tool_registry_enabled = tool_registry.is_enabled(self.__registry_bottle_name)
-        self.__tool_registry_identity = tool_registry.get_identity() if self.__tool_registry_enabled else None
+        self.__tool_registry_identity = (
+            tool_registry.get_identity(self.__registry_bottle_name) if self.__tool_registry_enabled else None
+        )
         if self.__tool_registry_enabled and not config.has_mapping() and extra_query:
             version = extra_query.attributes.get('version')
             if (
@@ -418,7 +420,7 @@ class _ToolChainLatestMatchedResourceFetcher(_ToolChainFetcherImplBase):
             return None
         return RegistryRequest(
             root=self._root,
-            bottle=self.__bottle_name,
+            bottle=self.__registry_bottle_name,
             platforms=self.__tool_registry_platforms,
             query=self.__params['query'],
             legacy_info_path=self._get_info_path(),

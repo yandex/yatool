@@ -244,7 +244,8 @@ class RegistryInstallation:
         del key['legacy_info_path']
         del key['update_interval']
         del key['frozen']
-        key['registry'] = tool_registry.get_identity()
+        self._registry_identity = tool_registry.get_identity(request.bottle)
+        key['registry'] = self._registry_identity
         selector = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
         self.directory = Path(request.root) / '.s3-registry' / selector
         self._cache_lock = ResourceLock(tool_cache_lock_path(request.root))
@@ -403,7 +404,7 @@ class RegistryInstallation:
             return None
         try:
             info = json.loads(Path(self.request.legacy_info_path).read_text())
-            if info['tool_registry_identity'] != tool_registry.get_identity():
+            if info['tool_registry_identity'] != self._registry_identity:
                 return None
             resource_id = int(info['resource_id'])
             url, integrity = info['resource_url'], info['resource_integrity']
