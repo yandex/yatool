@@ -2339,6 +2339,28 @@ class YaMake:
                     warming_manifest = getattr(self.ctx, 'warming_manifest', None)
                     if warming_manifest is not None and getattr(self.opts, 'larry_addr', None) is not None:
                         warming_manifest.record_empty_larry_graph()
+                    # HEATER needs the bypass receipt; selecting again could change the route.
+                    if getattr(self.app_ctx, 'evlog', None):
+                        threads = self.opts.build_threads
+                        cores = min(threads, self.opts.yt_local_cores or threads)
+                        per_core = self.opts.yt_local_max_nodes_per_core
+                        self.app_ctx.evlog.get_writer('yt_store')(
+                            'execution-selection',
+                            schema_version=1,
+                            mode='distbuild' if self.opts.use_distbuild else 'local',
+                            reason='nothing-to-build',
+                            graph_nodes=0,
+                            result_nodes=len(self.ctx.graph['result']),
+                            build_threads=threads,
+                            cores=cores,
+                            nodes_per_core=per_core,
+                            max_nodes=per_core * cores,
+                            executable_nodes=0,
+                            local_cached_nodes=0,
+                            yt_cached_nodes=0,
+                            depth=0,
+                            max_layer_width=0,
+                        )
                     (
                         res,
                         err,
