@@ -35,6 +35,7 @@ IF (AUTOCHECK)
         ag  # devtools/ya/handlers/grep/tests/acceptance, devtools/ya/handlers/tool/tests/acceptance
         arc  # devtools/autocheck/libs/platform_miner/tests/large
         black  # devtools/ya/cpp/entry/tests
+        buf2  # devtools/ya/handlers/style/tests/acceptance
         c++
         clang-format  # devtools/ya/handlers/style/tests/acceptance
         coding-agent  # devtools/support_tools/AI/skills/*/evals/llm

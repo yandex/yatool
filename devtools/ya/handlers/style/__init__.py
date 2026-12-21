@@ -139,6 +139,7 @@ class FilterOptions(devtools.ya.core.yarg.Options):
         help_by_file_type = {
             stlr.StylerKind.EOL: 'Remove trailing spaces and tabs from line ends',
             stlr.StylerKind.EOF: 'Add a final newline to non-empty files that do not end with one',
+            stlr.StylerKind.PROTO: 'Process only proto files with buf format',
         }
         # temporary until stylua support for all platform is added
         checks_without_lua = [kind for kind in checks if kind != stlr.StylerKind.LUA]

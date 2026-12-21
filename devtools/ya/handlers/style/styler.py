@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import typing as tp
 import yaml
 from collections.abc import Sequence, Generator
@@ -51,6 +52,7 @@ class StylerKind(StrEnum):
     YAML = auto()
     EOL = auto()
     EOF = auto()
+    PROTO = auto()
 
     @property
     def default_enabled(self) -> bool:
@@ -682,6 +684,36 @@ class OpenTofu:
 
     def format(self, path: PurePath, content: str, stdin: bool) -> StylerOutput:
         return StylerOutput(self._run_format(path, content))
+
+
+@_register
+class Buf:
+    kind: tp.ClassVar = StylerKind.PROTO
+    name: tp.ClassVar = 'buf'
+    match_suffixes: tp.ClassVar[tuple[tp.LiteralString, ...]] = (".proto",)
+    match_names: tp.ClassVar[tuple[tp.LiteralString, ...]] = ()
+    ignore: tp.ClassVar[tuple[tp.LiteralString, ...]] = ()
+
+    def __init__(self, styler_opts: StylerOptions) -> None:
+        self._tool: str = yalibrary.tools.tool("buf2")  # type: ignore
+
+    def format(self, path: PurePath, content: str, stdin: bool) -> StylerOutput:
+        # buf can't read stdin (bufbuild/buf#1035), so it formats a copy of `content` in a private
+        # temporary directory: the real file stays intact and the output of previous stylers is kept.
+        # The inline config stops buf from picking up buf.yaml or buf.work.yaml from the parent directories.
+        with tempfile.TemporaryDirectory(prefix="ya-style-buf-") as tmp_dir:
+            Path(tmp_dir, path.name).write_bytes(content.encode("utf-8"))
+            result = subprocess.run(
+                [self._tool, "format", "--config", '{"version":"v2"}', "--", path.name],
+                cwd=tmp_dir,
+                capture_output=True,
+                encoding="utf-8",
+            )
+        if result.returncode < 0:
+            state_helper.stop()
+        if result.returncode:
+            raise StylingError(f'error while running buf format on file "{path}": {result.stderr.strip()}')
+        return StylerOutput(result.stdout)
 
 
 @_register
