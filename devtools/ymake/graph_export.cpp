@@ -3,10 +3,12 @@
 #include <devtools/ymake/macro_string.h>
 #include <devtools/ymake/module_restorer.h>
 #include <devtools/ymake/module_store.h>
+#include <devtools/ymake/parser_manager.h>
 #include "json_subst.h"
 #include "mkcmd.h"
 
 #include <fmt/format.h>
+#include <util/generic/algorithm.h>
 #include <util/generic/scope.h>
 #include <util/generic/yexception.h>
 
@@ -318,6 +320,25 @@ void TWriter::DumpComponent(
             JsonWriter.WriteString(componentStruct.GetLang());
         }
         JsonWriter.EndObject();
+
+        const auto& incDirs = componentStruct.IncDirs;
+        if (restoreContext.Conf.DumpGraphStructuredModuleInfo && !incDirs.GetAll().empty()) {
+            TVector<TLangId> languages;
+            for (const auto& [lang, _] : incDirs.GetAll())
+                languages.push_back(lang);
+            Sort(languages);
+
+            JsonWriter.WriteKey("include_dirs");
+            JsonWriter.BeginObject();
+            for (const auto lang : languages) {
+                JsonWriter.WriteKey(NLanguages::GetLanguageName(lang));
+                JsonWriter.BeginList();
+                for (const auto dir : incDirs.Get(lang))
+                    EmitPath(JsonWriter, dir);
+                JsonWriter.EndList();
+            }
+            JsonWriter.EndObject();
+        }
 
         JsonWriter.WriteKey("input");
         JsonWriter.BeginObject();

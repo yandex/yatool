@@ -257,6 +257,13 @@ void TDebugOptions::AddOptions(NLastGetopt::TOpts& opts) {
     opts.AddLongOption("xstruct-dmp", "dump graph in structured jsonl format").SetFlag(&DumpGraphStructured).NoArgument();
     opts.AddLongOption("xstruct-dmp-platform", "a platform name to be used by structured graph dumps").StoreResult(&DumpGraphStructuredPlatform);
     opts.AddLongOption("xstruct-dmp-tag", "tags for structured graph dumps").EmplaceTo(&DumpGraphStructuredTags);
+    opts.AddLongOption("xstruct-dmp-extend", "additional data for structured graph dumps")
+        .RequiredArgument("m (module info)")
+        .Handler1([this](const NLastGetopt::TOptsParser* p) {
+            if (p->CurValStr() != "m")
+                ythrow yexception() << "Unknown structured graph dump extension '" << p->CurValStr() << "'";
+            DumpGraphStructuredModuleInfo = true;
+        });
     opts.AddLongOption("xstruct-dmp-flags", "modes/styles for structured graph dumps")
         .RequiredArgument("any combination of letters: H (unHash), P (Prettify), U (prUne)")
         .StoreResult(&DumpGraphStructuredFlags);

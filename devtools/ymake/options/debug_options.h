@@ -48,6 +48,7 @@ struct TDebugOptions {
     bool DumpGraphStructuredFlagUnhash = false;
     bool DumpGraphStructuredFlagPrettify = false;
     bool DumpGraphStructuredFlagPrune = false;
+    bool DumpGraphStructuredModuleInfo = false;
 
     bool DumpDirectDM = false;
     bool DumpFiles = false;
