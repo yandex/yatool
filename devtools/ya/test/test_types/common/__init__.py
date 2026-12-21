@@ -191,6 +191,12 @@ class AbstractTestSuite(facility.Suite):
         """
         return False
 
+    def chunks_partition_tests(self):
+        """
+        Do chunks partition the reported test cases, so that chunks beyond the test count stay empty
+        """
+        return True
+
     def support_recipes(self):
         """
         Does test suite support recipes

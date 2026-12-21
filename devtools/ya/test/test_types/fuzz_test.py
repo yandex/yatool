@@ -25,6 +25,10 @@ class FuzzTestSuite(common_types.AbstractTestSuite):
         """
         return not opts.fuzzing
 
+    def chunks_partition_tests(self):
+        # Chunks partition the corpus of the single reported test case
+        return False
+
     def get_run_cmd(self, opts, retry=None, for_dist_build=True):
         test_work_dir = test_common.get_test_suite_work_dir(
             '$(BUILD_ROOT)',

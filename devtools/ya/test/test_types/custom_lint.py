@@ -23,6 +23,10 @@ class CustomLintTestSuite(LintTestSuite):
     def support_splitting(self, opts=None):
         return self._file_processing_time > 0
 
+    def chunks_partition_tests(self):
+        # Chunks partition the linted files and their count is computed below, not requested in ya.make
+        return False
+
     def get_split_factor(self, opts):
         if opts and opts.testing_split_factor:
             return opts.testing_split_factor
