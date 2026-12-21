@@ -46,28 +46,32 @@ def relative_output(value: object) -> str:
     """Превратить выход графа $(BUILD_ROOT)/... в безопасный относительный путь."""
     if isinstance(value, str):
         value = value.removeprefix('$(BUILD_ROOT)/')
-    return _validate_relative_path(value, allow_control_characters=False)
+    return _validate_relative_path(value, literal=False)
 
 
-def artifact_path(value: object) -> str:
+def artifact_path(value: object, *, symlink: object = None) -> str:
     """Validate the recorded relative name of an artifact.
 
     Cache metadata and publication logs contain literal names. Only graph paths
-    can use the $(BUILD_ROOT) placeholder.
+    can use the $(BUILD_ROOT) placeholder. Larry preserves backslashes in
+    regular POSIX file names such as parameterized JUnit logs, but rejects
+    them in symlink names and targets.
     """
-    return _validate_relative_path(value, allow_control_characters=True)
+    path = _validate_relative_path(value, literal=True)
+    if isinstance(symlink, str) and ('\\' in path or '\\' in symlink):
+        raise ManifestError('Invalid Bazel symlink name or target.')
+    return path
 
 
-def _validate_relative_path(value: object, *, allow_control_characters: bool) -> str:
+def _validate_relative_path(value: object, *, literal: bool) -> str:
     if not isinstance(value, str):
         raise ManifestError('Путь выхода должен быть строкой.')
     if (
         not value
-        or '\\' in value
+        or ('\\' in value and (not literal or os.name != 'posix'))
+        or (literal and re.match(r'[A-Za-z]:', value))
         or any(
-            (code := ord(character)) == 0
-            or 0xD800 <= code <= 0xDFFF
-            or (not allow_control_characters and (code < 32 or code == 127))
+            (code := ord(character)) == 0 or 0xD800 <= code <= 0xDFFF or (not literal and (code < 32 or code == 127))
             for character in value
         )
         or PurePosixPath(value).is_absolute()
@@ -112,7 +116,7 @@ class WrittenFile:
     symlink: str | None = None
 
     def validate(self):
-        artifact_path(self.path)
+        artifact_path(self.path, symlink=self.symlink)
         _integer(self.size, 'written_files.size')
         if self.symlink is not None and (
             not isinstance(self.symlink, str) or not self.symlink or '\0' in self.symlink or os.path.isabs(self.symlink)
