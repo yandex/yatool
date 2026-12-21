@@ -55,6 +55,8 @@ namespace NYa {
         bool ProbeBeforePut{};
         size_t ProbeBeforePutMinSize{};
         ECritLevel CritLevel{ECritLevel::NONE};
+        // Read policy is independent of critical publication (CritLevel=PUT).
+        bool CriticalRead{};
         TString GSID{};
         bool CleanupPutArchive{};
         NThreading::TCancellationToken Cancellation = NThreading::TCancellationToken::Default();
@@ -229,6 +231,9 @@ namespace NYa {
         // Wait for the operation itself, including an error that disabled the store.
         void WaitForPreparation();
         bool Has(const TString& uid);
+        // Unlike Has(), excludes service metadata that intentionally has no archive.
+        // This is a metadata hint, not a check of payload availability or integrity.
+        bool HasArtifactMetadata(const TString& uid);
         bool TryRestore(const TString& uid, const TString& intoDir);
 
         // Detaches one artifact and its replica clients from this prepared store.

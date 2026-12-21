@@ -166,18 +166,21 @@ def select_local_larry(opts, cache, profile, probe_uid, *, read_password, read_t
     """Resolve only the final local route, preserving the frontend's selection."""
     if opts.use_distbuild or getattr(opts, 'yt_local_warming_runner', 'classic') != 'larry-sync':
         return None
-    from devtools.ya.build.build_opts.larry import SYNC_ADDRESS, validate_local_runner
+    from devtools.ya.build.build_opts.larry import SYNC_ADDRESS, ManagedChannel, validate_local_runner
     from devtools.ya.build.larry_client.cache_options import from_build_options
 
     address = opts.larry_addr or SYNC_ADDRESS
-    validate_local_runner(address, opts)
-    if not opts.yt_store or opts.yt_readonly:
-        raise WarmingPreparationError('Larry warming requires a configured writable YT cache')
+    client_address = ManagedChannel(opts.larry_managed_channel).client_address(address)
+    validate_local_runner(client_address, opts)
+    if not opts.yt_store:
+        raise WarmingPreparationError('Larry warming requires a configured YT cache')
+    if opts.yt_readonly and opts.yt_store_exclusive:
+        raise WarmingPreparationError('Read-only Larry warming does not support --yt-store-exclusive')
     if not opts.build_threads:
         raise WarmingPreparationError('Larry warming requires execution; configure-only does not warm the cache')
     if not getattr(opts, 'yt_selection_credential_matches_package', True):
         raise WarmingPreparationError(
-            'YT selection and Larry publication need matching credentials; configure a dedicated YT token'
+            'YT selection and Larry execution need matching credentials; configure a dedicated YT token'
         )
     if opts.yt_replace_result or opts.dist_cache_evict_cached:
         require_prepared_yt_selection(opts, cache, profile, probe_uid)
@@ -186,7 +189,7 @@ def select_local_larry(opts, cache, profile, probe_uid, *, read_password, read_t
     layers = from_build_options(
         opts,
         read_password,
-        address=address,
+        address=client_address,
         read_yt_token=(lambda: profile.token) if profile is not None else read_token,
     )
     return LocalWarmingPlan(address, tuple(layers), initially_present, getattr(opts, 'yt_local_warming_report', None))

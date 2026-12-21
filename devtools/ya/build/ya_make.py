@@ -709,7 +709,12 @@ def make_dist_cache(dist_cache_future, opts, graph_nodes, heater_mode):
         cache.prepare(
             self_uids,
             uids,
-            refresh_on_read=opts.yt_store_refresh_on_read,
+            refresh_on_read=opts.yt_store_refresh_on_read
+            and not (
+                getattr(opts, 'yt_local_warming_runner', 'classic') == 'larry-sync'
+                and getattr(opts, 'yt_readonly', False)
+                and not getattr(opts, 'use_distbuild', False)
+            ),
             content_uids=opts.content_uids,
         )
     logger.debug("Dist cache prepared")

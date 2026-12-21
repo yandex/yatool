@@ -28,6 +28,7 @@
 
 #include <util/digest/city_streaming.h>
 #include <util/folder/path.h>
+#include <util/folder/tempdir.h>
 #include <util/generic/guid.h>
 #include <util/generic/scope.h>
 #include <util/generic/size_literals.h>
@@ -40,11 +41,13 @@
 #include <util/system/env.h>
 #include <util/system/filemap.h>
 #include <util/system/hostname.h>
+#include <util/system/sysstat.h>
 #include <util/system/tempfile.h>
 #include <util/system/thread.h>
 #include <util/thread/pool.h>
 
 #include <utility>
+#include <cerrno>
 
 using namespace NYT;
 
@@ -57,6 +60,78 @@ extern void YaYtStoreFinishStage(void* owner, const TString& name);
 
 namespace {
     std::atomic_bool exiting{};
+
+    TTempDir CreateRestoreStaging(const TFsPath& destination) {
+        try {
+            return TTempDir::NewTempDir(destination.GetPath() + "/");
+        } catch (const TSystemError& error) {
+#ifdef _unix_
+            if (error.Status() != EACCES && error.Status() != EPERM && error.Status() != EROFS) {
+                throw;
+            }
+            struct stat targetStat{};
+            if (::stat(destination.c_str(), &targetStat) != 0) {
+                throw;
+            }
+            auto parent = destination.Parent();
+            while (parent != destination) {
+                struct stat parentStat{};
+                if (::stat(parent.c_str(), &parentStat) != 0 || parentStat.st_dev != targetStat.st_dev) {
+                    break;
+                }
+                try {
+                    return TTempDir::NewTempDir(parent.GetPath() + "/");
+                } catch (const TSystemError& parentError) {
+                    if (parentError.Status() != EACCES && parentError.Status() != EPERM && parentError.Status() != EROFS) {
+                        throw;
+                    }
+                }
+                const auto next = parent.Parent();
+                if (next == parent) {
+                    break;
+                }
+                parent = next;
+            }
+#endif
+            throw;
+        }
+    }
+
+    // Only owned staging directories are made writable; never follow archive symlinks.
+    void MakeStagingDirectoriesWritable(const TFsPath& path) {
+        if (path.IsSymlink() || !path.IsDirectory()) {
+            return;
+        }
+        if (Chmod(path.c_str(), 0700) != 0) {
+            ythrow TSystemError() << "Cannot make restore staging directory writable";
+        }
+        TVector<TFsPath> children;
+        path.List(children);
+        for (const auto& child : children) {
+            MakeStagingDirectoriesWritable(child);
+        }
+    }
+
+    void MoveValidatedTree(const TFsPath& source, const TFsPath& destination, const THashMap<TString, int>& directoryModes) {
+        if (source.IsDirectory() && !source.IsSymlink() && destination.IsDirectory() && !destination.IsSymlink()) {
+            // Merged source directories are discarded, so their archive mode need not survive.
+            if (Chmod(source.c_str(), 0700) != 0) {
+                ythrow TSystemError() << "Cannot merge restore staging directory";
+            }
+            TVector<TFsPath> children;
+            source.List(children);
+            for (const auto& child : children) {
+                MoveValidatedTree(child, destination / child.GetName(), directoryModes);
+            }
+            if (const auto* mode = directoryModes.FindPtr(source.GetPath())) {
+                if (Chmod(destination.c_str(), *mode) != 0) {
+                    ythrow TSystemError() << "Cannot restore archived directory permissions";
+                }
+            }
+        } else {
+            source.RenameTo(destination);
+        }
+    }
 
     template <class F, class... Args>
     auto CallHook(F&& func, Args&&... args) {
@@ -724,6 +799,8 @@ namespace NYa {
             , ProbeBeforePut_{options.ProbeBeforePut}
             , ProbeBeforePutMinSize_{options.ProbeBeforePutMinSize}
             , CritLevel_{options.CritLevel}
+            , CriticalRead_{options.CriticalRead || options.CritLevel == ECritLevel::GET}
+            , IndependentCriticalRead_{options.CriticalRead}
             , GSID_{options.GSID}
             , CleanupPutArchive_{options.CleanupPutArchive}
         {
@@ -842,6 +919,20 @@ namespace NYa {
             });
         }
 
+        bool HasArtifactMetadata(const TString& uid) {
+            return CheckDisabledAndDisableOnError(false, [&] {
+                const auto prepared = PrepareControl_.GetValue();
+                for (const auto& reader : prepared->Readers) {
+                    if (const auto row = reader->CopyMetaByUid(uid)) {
+                        if (SafeChildAs<TString>(*row, "codec") != NO_DATA_CODEC) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            });
+        }
+
         TPreparedRestore MakePreparedRestore(const TString& uid) {
             return CheckDisabledAndDisableOnError(TPreparedRestore{}, [&]() -> TPreparedRestore {
                 struct TSource {
@@ -934,8 +1025,8 @@ namespace NYa {
                 TPrepareResultPtr prepareResultPtr = PrepareControl_.GetValue();
                 DEBUG_LOG << "Try restore " << uid << " from YT";
 
-                std::exception_ptr lastError{};
-                for (auto& reader : prepareResultPtr->Readers) {
+                std::exception_ptr lastError{}, temporaryError{};
+                const auto tryReader = [&](const auto& reader) {
                     try {
                         if (const auto result = reader->TryRestore(uid, intoDir)) {
                             Metrics_.IncDataSize("get", result->DataSize);
@@ -947,18 +1038,51 @@ namespace NYa {
                             }
                             return true;
                         }
-                    }
-                    catch (...) {
+                    } catch (const std::exception& error) {
                         lastError = std::current_exception();
+                        if (IndependentCriticalRead_ && IsTemporaryYtStoreError(error)) {
+                            temporaryError = lastError;
+                        }
+                    } catch (...) {
+                        lastError = std::current_exception();
+                    }
+                    return false;
+                };
+                TVector<TYtStoreReader::TPtr> pending;
+                for (const auto& reader : prepareResultPtr->Readers) {
+                    if (CriticalRead_ && !reader->Has(uid)) {
+                        pending.push_back(reader);
+                    } else if (tryReader(reader)) {
+                        return true;
+                    }
+                }
+                // A download can give skipped replicas time to publish metadata.
+                // Retry only ready entries; never wait for another metadata load.
+                while (!pending.empty()) {
+                    bool attempted = false;
+                    for (auto it = pending.begin(); it != pending.end();) {
+                        if (!(*it)->Has(uid)) {
+                            ++it;
+                            continue;
+                        }
+                        const auto reader = *it;
+                        it = pending.erase(it);
+                        attempted = true;
+                        if (tryReader(reader)) {
+                            return true;
+                        }
+                    }
+                    if (!attempted) {
+                        break;
                     }
                 }
                 Metrics_.CountFailures("get");
 
                 if (lastError) {
-                    // It is possible that one reader completed with an error, while the others did not find the uid but still are operational.
-                    // Fail with exception only if all the readers are disabled.
-                    if (AllOf(prepareResultPtr->Readers, [](auto& r) {return r->Disabled();})) {
-                        std::rethrow_exception(lastError);
+                    // A healthy replica without this UID cannot recover a failed critical read.
+                    // Best-effort reads retain their existing fallback unless every reader is disabled.
+                    if (IndependentCriticalRead_ || AllOf(prepareResultPtr->Readers, [](auto& r) {return r->Disabled();})) {
+                        std::rethrow_exception(temporaryError ? temporaryError : lastError);
                     }
                 }
 
@@ -995,6 +1119,9 @@ namespace NYa {
             try {
                 TConfigureResultPtr config = InitializeControl_.GetValue();
                 TPrepareResultPtr prepareResultPtr = PrepareControl_.GetValue();
+                if (prepareResultPtr->PublicationReady.Initialized()) {
+                    prepareResultPtr->PublicationReady.GetValueSync();
+                }
                 if (DoHas(prepareResultPtr, options.Uid)) {
                     // Should never happen
                     DEBUG_LOG << logPrefix << "to YT completed(no-op)";
@@ -1021,6 +1148,9 @@ namespace NYa {
                 if (config->Version >= 3 && options.Cuid) {
                     const NYT::TNode* meta{};
                     for (auto& reader : prepareResultPtr->Readers) {
+                        if (prepareResultPtr->RequireSyncReplicaForHas && !reader->ClusterInfo().Sync) {
+                            continue;
+                        }
                         if (meta = reader->GetMetaByUid(options.Cuid)) {
                             break;
                         }
@@ -2019,12 +2149,26 @@ namespace NYa {
                         decoder = std::make_unique<TChunkDecoder>(chunkFetcher);
                         input = decoder.get();
                     }
-                    NTar::Untar(*input, intoDir);
+                    const TFsPath requestedDestination{intoDir};
+                    requestedDestination.MkDirs();
+                    const auto destination = requestedDestination.RealPath();
+                    auto staging = CreateRestoreStaging(destination);
+                    staging.DoNotRemove();
+                    Y_DEFER {
+                        try {
+                            MakeStagingDirectoriesWritable(staging.Path());
+                            staging.Path().ForceDelete();
+                        } catch (...) {
+                            DEBUG_LOG << "Cannot remove restore staging directory: " << CurrentExceptionMessage();
+                        }
+                    };
+                    const auto directoryModes = NTar::Untar(*input, staging.Path());
 
                     auto realHash = ToString(chunkFetcher.GetHash());
                     if (realHash != hash) {
                         ythrow yexception() << "Hash mismatch: expected(" << hash << ") != real(" << realHash << ")";
                     }
+                    MoveValidatedTree(staging.Path(), destination, directoryModes);
                     std::size_t decodedSize = decoder ? decoder->DecodedSize() : dataSize;
 
                     DEBUG_LOG << "Try restore " << uid << " from YT (" << ReaderName() << ") completed. Successfully restored " << meta.ChildAsString("name")
@@ -2178,6 +2322,8 @@ namespace NYa {
 
         struct TPrepareResult {
             TVector<TYtStoreReader::TPtr> Readers{};
+            bool RequireSyncReplicaForHas{};
+            NThreading::TFuture<void> PublicationReady;
         };
         using TPrepareResultPtr = std::shared_ptr<TPrepareResult>;
 
@@ -2659,6 +2805,55 @@ namespace NYa {
             }
         }
 
+        using TReaderFutures = std::list<NThreading::TFuture<TYtStoreReader::TPtr>>;
+
+        static TYtStoreReader::TPtr WaitBestReader(TReaderFutures futures, bool goodReplicaExists, TInstant deadLine) {
+            std::exception_ptr firstError;
+            TYtStoreReader::TPtr bestReader{};
+            while (!futures.empty()) {
+                auto groupFuture = NThreading::NWait::WaitAny(futures);
+                if (!groupFuture.Wait(deadLine)) {
+                    if (!bestReader) {
+                        ythrow TYtStorePrepareTimeoutError() << "Prepare timed out";
+                    }
+                    break;
+                }
+                if (groupFuture.HasValue() || groupFuture.HasException()) {
+                    for (auto it = futures.begin(); it != futures.end();) {
+                        if (it->HasValue()) {
+                            auto newReader = it->GetValueSync();
+                            Y_ENSURE(newReader);
+                            if (!bestReader || bestReader->ClusterInfo().Lag > newReader->ClusterInfo().Lag) {
+                                bestReader = newReader;
+                            }
+                            it = futures.erase(it);
+                        } else if (it->HasException()) {
+                            // Catch any error to report to user if all replicas fail
+                            if (!firstError) {
+                                try {
+                                    it->TryRethrow();
+                                } catch (...) {
+                                    firstError = std::current_exception();
+                                }
+                            }
+                            it = futures.erase(it);
+                        } else {
+                            ++it;
+                        }
+                    }
+                }
+                if (bestReader && (!goodReplicaExists || bestReader->ClusterInfo().Lag < MAX_APPROPRIATE_REPLICA_LAG)) {
+                    break;
+                }
+            }
+
+            if (!bestReader) {
+                Y_ENSURE(firstError, "No YT metadata reader is available");
+                std::rethrow_exception(firstError);
+            }
+            return bestReader;
+        }
+
         void DoPrepare(NThreading::TPromise<TPrepareResultPtr>&& promise, TPrepareOptionsPtr options, TInstant deadLine) {
             try {
                 auto config = InitializeControl_.GetValue();
@@ -2674,8 +2869,9 @@ namespace NYa {
                     StopStage("loading-yt-meta");
                 };
                 auto prepareResultPtr = std::make_shared<TPrepareResult>();
+                prepareResultPtr->RequireSyncReplicaForHas = !ReadOnly_ && CritLevel_ == ECritLevel::PUT && config->RequireSyncReplica;
                 if (config->Replicated) {
-                    bool syncReplicaOnly = !ReadOnly_ && CritLevel_ == ECritLevel::PUT && config->RequireSyncReplica;
+                    bool syncReplicaOnly = !ReadOnly_ && CritLevel_ == ECritLevel::PUT && config->RequireSyncReplica && !CriticalRead_;
                     for (TReplica& replica : config->Replicas) {
                         if (!syncReplicaOnly || replica.Sync) {
                             prepareResultPtr->Readers.emplace_back(std::make_shared<TYtStoreReader>(PyYtStoreObject_, replica, RetrierPtr_));
@@ -2693,57 +2889,31 @@ namespace NYa {
                 }
                 Y_ENSURE(!prepareResultPtr->Readers.empty());
 
-                std::list<NThreading::TFuture<TYtStoreReader::TPtr>> futures{};
+                TReaderFutures futures;
+                TReaderFutures syncFutures;
+                const bool waitForPublication = prepareResultPtr->RequireSyncReplicaForHas && CriticalRead_;
+                bool goodSyncReplicaExists = false;
                 for (auto& reader : prepareResultPtr->Readers) {
-                    futures.push_back(reader->LoadMetaData(ThreadPool_, config, options));
+                    auto future = reader->LoadMetaData(ThreadPool_, config, options);
+                    futures.push_back(future);
+                    if (waitForPublication && reader->ClusterInfo().Sync) {
+                        syncFutures.push_back(future);
+                        goodSyncReplicaExists |= reader->ClusterInfo().Lag < MAX_APPROPRIATE_REPLICA_LAG;
+                    }
+                }
+
+                if (waitForPublication) {
+                    prepareResultPtr->PublicationReady = NThreading::Async(
+                        [futures = std::move(syncFutures), goodSyncReplicaExists, deadLine]() mutable {
+                            WaitBestReader(std::move(futures), goodSyncReplicaExists, deadLine);
+                        }, ThreadPool_);
                 }
 
                 // NOTE:
                 // If there are good replicas, we will wait until we get a result from any of them or the preparation timeout expires.
                 // If there is no good replica, we treat the first result as an appropriate one.
                 bool goodReplicaExists = AnyOf(prepareResultPtr->Readers, [](const auto& r) {return r->ClusterInfo().Lag < MAX_APPROPRIATE_REPLICA_LAG;});
-                std::exception_ptr firstError;
-                TYtStoreReader::TPtr bestReader{};
-                while (!futures.empty()) {
-                    auto groupFuture = NThreading::NWait::WaitAny(futures);
-                    if (!groupFuture.Wait(deadLine)) {
-                        if (!bestReader) {
-                            ythrow TYtStorePrepareTimeoutError() << "Prepare timed out";
-                        }
-                        break;
-                    }
-                    if (groupFuture.HasValue() || groupFuture.HasException()) {
-                        for (auto it = futures.begin(); it != futures.end();) {
-                            if (it->HasValue()) {
-                                auto newReader = it->ExtractValueSync();
-                                Y_ENSURE(newReader);
-                                if (!bestReader || bestReader->ClusterInfo().Lag > newReader->ClusterInfo().Lag) {
-                                    bestReader = newReader;
-                                }
-                                it = futures.erase(it);
-                            } else if (it->HasException()) {
-                                // Catch any error to report to user if all replicas fail
-                                if (!firstError) {
-                                    try {
-                                        it->TryRethrow();
-                                    } catch (...) {
-                                        firstError = std::current_exception();
-                                    }
-                                }
-                                it = futures.erase(it);
-                            } else {
-                                ++it;
-                            }
-                        }
-                    }
-                    if (bestReader && (!goodReplicaExists || bestReader->ClusterInfo().Lag < MAX_APPROPRIATE_REPLICA_LAG)) {
-                        break;
-                    }
-                }
-
-                if (!bestReader) {
-                    std::rethrow_exception(firstError);
-                }
+                const auto bestReader = WaitBestReader(std::move(futures), goodReplicaExists, deadLine);
 
                 THashSet<TString> UidSet{options->Uids.begin(), options->Uids.end()};
                 TMetaData bestMeta = bestReader->GetWholeMetaData();
@@ -2767,7 +2937,7 @@ namespace NYa {
 
         bool DoHas(const TPrepareResultPtr& prepareResultPtr, const TString& uid) {
             for (auto& reader : prepareResultPtr->Readers) {
-                if (reader->Has(uid)) {
+                if ((!prepareResultPtr->RequireSyncReplicaForHas || reader->ClusterInfo().Sync) && reader->Has(uid)) {
                     return true;
                 }
             }
@@ -3185,6 +3355,8 @@ namespace NYa {
         bool ProbeBeforePut_;
         size_t ProbeBeforePutMinSize_;
         ECritLevel CritLevel_;
+        bool CriticalRead_;
+        bool IndependentCriticalRead_;
         TString GSID_;
         bool CleanupPutArchive_;
 
@@ -3241,6 +3413,10 @@ namespace NYa {
 
     bool TYtStore::Has(const TString& uid) {
         return Impl_->Has(uid);
+    }
+
+    bool TYtStore::HasArtifactMetadata(const TString& uid) {
+        return Impl_->HasArtifactMetadata(uid);
     }
 
     TYtStore::TPreparedRestore TYtStore::MakePreparedRestore(const TString& uid) {

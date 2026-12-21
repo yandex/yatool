@@ -77,7 +77,8 @@ namespace NYa::NTar {
         }
     }
 
-    void Untar(IUntarInput& source, const TFsPath& destPath) {
+    THashMap<TString, int> Untar(IUntarInput& source, const TFsPath& destPath) {
+        THashMap<TString, int> directoryModes;
         struct archive* reader = archive_read_new();
         struct archive* writer = archive_write_disk_new();
         struct archive_entry* entry = nullptr;
@@ -91,7 +92,11 @@ namespace NYa::NTar {
         };
         Check(archive_read_open(reader, &source, nullptr, InputCallback, nullptr), reader, MSG_OPEN);
         while (archive_read_next_header(reader, &entry) == ARCHIVE_OK) {
-            archive_entry_set_pathname(entry, (destPath / archive_entry_pathname(entry)).c_str());
+            const auto target = (destPath / archive_entry_pathname(entry)).Fix();
+            archive_entry_set_pathname(entry, target.c_str());
+            if (archive_entry_filetype(entry) == AE_IFDIR) {
+                directoryModes[target.GetPath()] = archive_entry_perm(entry);
+            }
 
             if (const char* src = archive_entry_hardlink(entry); src) {
                 archive_entry_set_hardlink(entry, (destPath / src).c_str());
@@ -115,5 +120,6 @@ namespace NYa::NTar {
         // Possibly will never happen IRL but useful for testing
         const void* x;
         Y_ENSURE(source.Read(&x) == 0);
+        return directoryModes;
     }
 }

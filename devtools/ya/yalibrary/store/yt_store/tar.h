@@ -1,6 +1,7 @@
 #pragma once
 
 #include <util/folder/path.h>
+#include <util/generic/hash.h>
 #include <util/generic/yexception.h>
 
 namespace NYa::NTar {
@@ -13,5 +14,5 @@ namespace NYa::NTar {
     };
 
     void Tar(IOutputStream& dest, const TFsPath& rootDir, const TVector<TFsPath>& files);
-    void Untar(IUntarInput& source, const TFsPath& destPath);
+    THashMap<TString, int> Untar(IUntarInput& source, const TFsPath& destPath);
 }

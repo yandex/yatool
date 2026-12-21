@@ -351,6 +351,7 @@ def _do_build(build_info, params, arcadia_root, app_ctx, parsed_package, formatt
         "larry_addr",
         "larry_environment_whitelist",
         "larry_local_cache",
+        "larry_managed_channel",
         "larry_proactive_update_interval",
         "larry_requested_addr",
         "larry_test_environment_whitelist",
