@@ -220,9 +220,14 @@ namespace NYa {
 
         // Blocking: call only on an executor intended for native YT operations.
         EInitializationResult WaitForInitialization();
+        EInitializationResult WaitForInitialization(std::exception_ptr& failure);
         bool Disabled() const noexcept;
+        // Request-local original cause; no backend diagnostic crosses the protocol boundary.
+        std::exception_ptr GetFailureCause() const;
         bool ReadOnly() const noexcept;
         void Prepare(TPrepareOptionsPtr options);
+        // Wait for the operation itself, including an error that disabled the store.
+        void WaitForPreparation();
         bool Has(const TString& uid);
         bool TryRestore(const TString& uid, const TString& intoDir);
 

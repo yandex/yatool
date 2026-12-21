@@ -796,6 +796,12 @@ namespace NYa {
             return Disabled_.load(std::memory_order::relaxed);
         }
 
+        std::exception_ptr GetFailureCause() const {
+            with_lock (FailureLock_) {
+                return FailureCause_;
+            }
+        }
+
         bool ReadOnly() const noexcept {
             return ReadOnly_.load(std::memory_order::relaxed);
         }
@@ -1452,17 +1458,31 @@ namespace NYa {
             PutStat(config, key, NYT::NodeFromYsonString(value));
         }
 
-        TYtStore::EInitializationResult WaitForInitialization() {
+        TYtStore::EInitializationResult WaitForInitialization(std::exception_ptr* failure = nullptr) {
+            if (failure) {
+                *failure = {};
+            }
             try {
                 InitializeControl_.GetValue();
                 return TYtStore::EInitializationResult::Ready;
             } catch (const yexception& error) {
+                if (failure) {
+                    *failure = std::current_exception();
+                }
                 return IsYtAuthError(error)
                     ? TYtStore::EInitializationResult::AuthenticationRejected
                     : TYtStore::EInitializationResult::Disabled;
             } catch (...) {
+                if (failure) {
+                    *failure = std::current_exception();
+                }
                 return TYtStore::EInitializationResult::Disabled;
             }
+        }
+
+        void WaitForPreparation() {
+            Y_ENSURE(PrepareControl_.Future.Initialized(), "YT metadata preparation was not scheduled");
+            PrepareControl_.GetValue();
         }
 
         void Shutdown() noexcept {
@@ -2356,7 +2376,14 @@ namespace NYa {
 
         std::exception_ptr Disable(bool rethrow = false) {
             auto errPtr = std::current_exception();
-            if (!Disabled_.exchange(true, std::memory_order::relaxed)) {
+            bool firstDisable;
+            with_lock (FailureLock_) {
+                if (!FailureCause_) {
+                    FailureCause_ = errPtr;
+                }
+                firstDisable = !Disabled_.exchange(true, std::memory_order::relaxed);
+            }
+            if (firstDisable) {
                 CancellationSource_.Cancel();
                 if (!ReadOnly()) {
                     ReportWriteDisabled("cache_error");
@@ -3162,6 +3189,8 @@ namespace NYa {
         bool CleanupPutArchive_;
 
         std::atomic_bool Disabled_{};
+        mutable TAdaptiveLock FailureLock_;
+        std::exception_ptr FailureCause_;
         NThreading::TCancellationTokenSource CancellationSource_{};
         TAdaptiveThreadPool ThreadPool_{};
         TInitializeControl InitializeControl_{};
@@ -3184,6 +3213,18 @@ namespace NYa {
 
     TYtStore::EInitializationResult TYtStore::WaitForInitialization() {
         return Impl_->WaitForInitialization();
+    }
+
+    TYtStore::EInitializationResult TYtStore::WaitForInitialization(std::exception_ptr& failure) {
+        return Impl_->WaitForInitialization(&failure);
+    }
+
+    void TYtStore::WaitForPreparation() {
+        Impl_->WaitForPreparation();
+    }
+
+    std::exception_ptr TYtStore::GetFailureCause() const {
+        return Impl_->GetFailureCause();
     }
 
     bool TYtStore::Disabled() const noexcept {
