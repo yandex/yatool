@@ -1,4 +1,5 @@
 import base64
+import collections.abc
 import six
 import shlex
 
@@ -11,31 +12,63 @@ MERGE_FIELDS = ["TEST-FILES"]
 HASH_FIELDS = ["SCRIPT-REL-PATH", "SOURCE-FOLDER-PATH", "TEST-NAME"]
 
 
-def parse_dart(dart_content, string_pool=None):
-    """Parse declarations, optionally sharing immutable strings through a request-local pool."""
+type DartEntry = dict[str, str | list[str]]
+type DartParseErrorReporter = collections.abc.Callable[[str, DartEntry], None]
 
-    def to_stream(data):
-        dart_entry = {}
-        for line in data:
-            if line.startswith('==='):
-                if dart_entry:
-                    yield dart_entry
-                    dart_entry = {}
-            elif line:
-                key, value = line.split(': ', 1)
-                key = key.strip()
-                value = value.strip()
-                if value.startswith('"') and value.endswith('"'):
-                    value = value.strip('"').split(';')
-                if string_pool is not None:
-                    key = string_pool.setdefault(key, key)
-                    if isinstance(value, list):
-                        value = [string_pool.setdefault(item, item) for item in value]
-                    else:
-                        value = string_pool.setdefault(value, value)
-                dart_entry[key] = value
 
-    result = list(to_stream(dart_content))
+def parse_dart(
+    dart_content: collections.abc.Iterable[str],
+    string_pool: dict[str, str] | None = None,
+    *,
+    record_separator: str | None = None,
+    on_error: DartParseErrorReporter | None = None,
+) -> list[DartEntry]:
+    """Parse records, retaining the legacy separator prefix for callers without an exact delimiter.
+
+    With on_error, report the first malformed line per record and discard that record.
+    Omit ambiguous fields from the diagnostic context if the record has duplicate keys.
+    """
+    result: list[DartEntry] = []
+    dart_entry: DartEntry = {}
+    field_count = 0
+    error = None
+
+    def error_context() -> DartEntry:
+        # A continuation that looks like a field can overwrite the real value.
+        return dart_entry if field_count == len(dart_entry) else {}
+
+    for line_number, line in enumerate(dart_content, 1):
+        is_record_separator = line == record_separator if record_separator is not None else line.startswith('===')
+        if is_record_separator:
+            if error is not None and on_error is not None:
+                on_error(error, error_context())
+            elif dart_entry:
+                result.append(dart_entry)
+            dart_entry = {}
+            field_count = 0
+            error = None
+        elif line:
+            key, separator, value = line.partition(': ')
+            if not separator:
+                error = error or f"Malformed DART field at line {line_number}: expected 'KEY: VALUE' on one line"
+                if on_error is None:
+                    raise ValueError(error)
+                continue
+            key = key.strip()
+            value = value.strip()
+            if value.startswith('"') and value.endswith('"'):
+                value = value.strip('"').split(';')
+            if string_pool is not None:
+                key = string_pool.setdefault(key, key)
+                if isinstance(value, list):
+                    value = [string_pool.setdefault(item, item) for item in value]
+                else:
+                    value = string_pool.setdefault(value, value)
+            dart_entry[key] = value
+            field_count += 1
+
+    if error is not None and on_error is not None:
+        on_error(error, error_context())
     return result
 
 

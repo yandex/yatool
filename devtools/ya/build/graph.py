@@ -1269,7 +1269,7 @@ class _PicEventListenerServerMode(_ForeignEventListenerServerMode):
             super()._process_target_event(event)
 
 
-def build_graph_and_tests(opts, check, event_queue=None, display=None):
+def build_graph_and_tests(opts, check, event_queue=None, display=None, *, recover_test_dart_errors: bool = False):
     if event_queue is None:
         try:
             import app_ctx
@@ -1280,7 +1280,14 @@ def build_graph_and_tests(opts, check, event_queue=None, display=None):
 
     with contextlib2.ExitStack() as exit_stack:
         try:
-            return _build_graph_and_tests(opts, check, event_queue, exit_stack, display)
+            return _build_graph_and_tests(
+                opts=opts,
+                check=check,
+                event_queue=event_queue,
+                exit_stack=exit_stack,
+                display=display,
+                recover_test_dart_errors=recover_test_dart_errors,
+            )
         except AssertionError:
             ex_type, ex_val, ex_bt = sys.exc_info()
             raise GraphBuildError("{} from {} exception".format(ex_val, ex_type)).with_traceback(ex_bt)
@@ -1334,6 +1341,8 @@ class _GraphMaker(configuration.ConfigurationPreparation):
         exit_stack,
         print_status,
         cl_generator,
+        *,
+        test_dart_error_reporter: _ConfErrorReporter | None = None,
     ):
         super().__init__(
             opts=opts,
@@ -1352,6 +1361,7 @@ class _GraphMaker(configuration.ConfigurationPreparation):
         self._real_ymake_bin = real_ymake_bin
         self._res_dir = res_dir
         self._event_queue = event_queue
+        self._test_dart_error_reporter = test_dart_error_reporter
         self._test_target_platforms = test_target_platforms
         self._check = check
         self._exit_stack = exit_stack
@@ -1774,11 +1784,12 @@ class _GraphMaker(configuration.ConfigurationPreparation):
             if self._needs_wine64_for_tests([tc]):
                 with_wine = 'wine64'
             tests = te.generate_tests_by_dart(
-                dart,
-                target_platform_descriptor,
-                multi_target_platform_run,
-                self._opts,
+                dart_content=dart,
+                target_platform_descriptor=target_platform_descriptor,
+                multi_target_platform_run=multi_target_platform_run,
+                opts=self._opts,
                 with_wine=with_wine,
+                report_configure_error=self._test_dart_error_reporter,
             )
         logger.debug("Found %d tests", len(tests))
         timer.show_step('generate tests')
@@ -1829,7 +1840,7 @@ class _GraphMaker(configuration.ConfigurationPreparation):
 
 
 def _build_graph_and_tests(
-    opts, check, event_queue, exit_stack, display
+    opts, check, event_queue, exit_stack, display, *, recover_test_dart_errors: bool
 ):  # ?, True, devtools.ya.core.event_handling.event_queue.EventQueue, contextlib2.ExitStack, yalibrary.display.Display
     import devtools.ya.core.config
 
@@ -1910,18 +1921,19 @@ def _build_graph_and_tests(
     _enable_imprint_fs_cache(opts)
 
     graph_maker = _GraphMaker(
-        opts,
-        ymake_bin,
-        real_ymake_bin,
-        src_dir,
-        bld_dir,
-        res_dir,
-        event_queue,
-        test_target_platforms,
-        check,
-        exit_stack,
-        print_status,
-        cl_generator,
+        opts=opts,
+        ymake_bin=ymake_bin,
+        real_ymake_bin=real_ymake_bin,
+        src_dir=src_dir,
+        bld_dir=bld_dir,
+        res_dir=res_dir,
+        event_queue=event_queue,
+        test_target_platforms=test_target_platforms,
+        check=check,
+        exit_stack=exit_stack,
+        print_status=print_status,
+        cl_generator=cl_generator,
+        test_dart_error_reporter=conf_error_reporter if recover_test_dart_errors else None,
     )
 
     host_tool_resolver = _HostToolResolver(parsed_host_p, res_dir)

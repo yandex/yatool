@@ -2,6 +2,8 @@
 
 import os
 import logging
+import pathlib
+from collections.abc import Callable
 
 from devtools.ya.test import dartfile
 import devtools.ya.test.suite_storage.suites as suite_storage
@@ -27,6 +29,9 @@ from devtools.ya.test.test_types import (
 from devtools.ya.test.util import tools
 
 logger = logging.getLogger(__name__)
+
+# Match ytest's entire separator. An ENV continuation can start with '==='.
+_TEST_DART_SEPARATOR = '=' * 61
 
 SUITE_MAP: dict[str, type[types_common.AbstractTestSuite]] = {
     'custom_lint': custom_lint.CustomLintTestSuite,
@@ -60,7 +65,21 @@ SUITE_MAP: dict[str, type[types_common.AbstractTestSuite]] = {
 }
 
 
-# TODO naming
+class MalformedTestDartError(ValueError):
+    mute = True
+
+
+def _error_project_path(entry: dartfile.DartEntry) -> str:
+    # Reports also use this path as a directory. Accept only relative project paths on either OS.
+    path = entry.get('SOURCE-FOLDER-PATH')
+    if not isinstance(path, str) or not path or not path.isprintable():
+        return '.'
+    project = pathlib.PureWindowsPath(path)
+    if project.anchor or '..' in project.parts:
+        return '.'
+    return path
+
+
 def generate_tests_by_dart(
     dart_content,
     target_platform_descriptor=None,
@@ -68,8 +87,20 @@ def generate_tests_by_dart(
     opts=None,
     with_wine=None,
     dart_string_pool=None,
+    *,
+    report_configure_error: Callable[[str, str], None] | None = None,
 ):
-    darts = dartfile.parse_dart(dart_content.split('\n'), string_pool=dart_string_pool)
+    def report_parse_error(message: str, entry: dartfile.DartEntry) -> None:
+        if report_configure_error is None:
+            raise MalformedTestDartError(message)
+        report_configure_error(message, _error_project_path(entry))
+
+    darts = dartfile.parse_dart(
+        dart_content=dart_content.split('\n'),
+        string_pool=dart_string_pool,
+        record_separator=_TEST_DART_SEPARATOR,
+        on_error=report_parse_error,
+    )
 
     suites = suite_storage.Suites()
     darts = dartfile.merge_darts(darts)

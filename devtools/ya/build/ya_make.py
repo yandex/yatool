@@ -306,8 +306,12 @@ class PrintMessageSubscriber(event_handling.SubscriberLoggable):
                 if 'Platform' in event
                 else ''
             )
-            self.errors[event['Where']].add(
-                ce.ConfigureError(platform + event['Message'].strip(), event.get('Row', 0), event.get('Column', 0))
+            self.errors[fix_dir(event['Where'])].add(
+                ce.ConfigureError(
+                    message=platform + event['Message'].strip(),
+                    row=event.get('Row', 0),
+                    column=event.get('Column', 0),
+                )
             )
         elif event['_typename'] == 'NEvent.TLoopDetected' and event.get('LoopNodes'):
             nodes = []
@@ -317,7 +321,7 @@ class PrintMessageSubscriber(event_handling.SubscriberLoggable):
             message = 'Loop detected: ' + ' --> '.join(reversed(nodes))
             for item in event['LoopNodes']:
                 if item['Type'] == 'Directory':
-                    self.errors[item['Name']].add(ce.ConfigureError(message, 0, 0))
+                    self.errors[fix_dir(item['Name'])].add(ce.ConfigureError(message=message, row=0, column=0))
 
         event_sorted = json.dumps(event, sort_keys=True)
         logger.debug('Configure message %s', event_sorted)
@@ -414,11 +418,17 @@ def _build_graph_and_tests(opts, app_ctx, ymake_stats, *, graph_output=None):
 
     output_options = {'graph_output': graph_output} if graph_output is not None else {}
     with configuration_reporting(opts, app_ctx, ymake_stats) as errors_collector:
+        # A partial test graph is safe only when this collector receives the rejected declarations.
         graph, tests, stripped_tests, _, make_files = lg.build_graph_and_tests(
-            opts, check=True, display=display, **output_options
+            opts=opts,
+            check=True,
+            event_queue=app_ctx.event_queue,
+            display=display,
+            recover_test_dart_errors=True,
+            **output_options,
         )
 
-    errors = {fix_dir(k): sorted(list(v)) for k, v in errors_collector.errors.items()}
+    errors = {path: sorted(errors) for path, errors in errors_collector.errors.items()}
     return graph, tests, stripped_tests, errors, make_files
 
 
