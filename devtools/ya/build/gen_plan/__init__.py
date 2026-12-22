@@ -534,7 +534,7 @@ def generate_fetch_from_sandbox_node(uid, res_id, archive, source_root_pattern):
         "kv": {"p": "SB", "pc": "yellow", "show_out": False},
         "outputs": [archive],
         "resources": [{"uri": "sbr:{}".format(res_id)}],
-        "requirements": {"cpu": 1, "ram": 4, "network": "full"},
+        "requirements": {"cpu": 1, "ram": 4, "network": "restricted"},
         "tags": [],
         "target_properties": {},
         "timeout": 60,

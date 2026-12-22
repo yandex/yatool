@@ -1109,10 +1109,16 @@ def replace_yt_results(graph, opts, dist_cache, *, evlog_writer: tp.Callable[...
     cached_results = []
 
     original_results = set(graph.get('result', []))
-    network_limited_nodes = set()
+    fetch_like_nodes = set()
 
-    def network_limited(node):
-        return node.get("requirements", {}).get("network") == "full"
+    def fetch_like(node):
+        kv = node.get("kv", {})
+        # JAVA_CONTRIB may overwrite the SB label when it generates a sources JAR.
+        return (
+            node.get("requirements", {}).get("network") == "full"
+            or kv.get("p") == "SB"
+            or kv.get("sandbox_fetch") == "yes"
+        )
 
     def suitable(node):
         if opts.yt_replace_result_yt_upload_only:
@@ -1128,8 +1134,8 @@ def replace_yt_results(graph, opts, dist_cache, *, evlog_writer: tp.Callable[...
     for node in graph['graph']:
         uid = node.get('uid')
 
-        if network_limited(node):
-            network_limited_nodes.add(uid)
+        if fetch_like(node):
+            fetch_like_nodes.add(uid)
 
         if dist_cache.fits(node) and suitable(node):
             # (node, new_result)
@@ -1139,11 +1145,11 @@ def replace_yt_results(graph, opts, dist_cache, *, evlog_writer: tp.Callable[...
     for node, new_result in first_pass:
         uid = node.get('uid')
         if not opts.yt_replace_result_yt_upload_only:
-            if uid in network_limited_nodes:
+            if uid in fetch_like_nodes:
                 continue
             deps = node.get('deps', [])
             # It is dependence on single fetch_from-like node.
-            if len(deps) == 1 and deps[0] in network_limited_nodes:
+            if len(deps) == 1 and deps[0] in fetch_like_nodes:
                 continue
 
         if new_result:
