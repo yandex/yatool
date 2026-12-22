@@ -114,7 +114,10 @@ def saturate_coverage(covtype, covdata, source_root, cache, mcdc=False, branches
         if 'summary' in covdata:
             if 'summary' in cache_entry:
                 logger.warning(
-                    f"Found summary report duplicate for '{relfilename}': cache_entry={cache_entry}, covdata={covdata}"
+                    "Found summary report duplicate for '%s': cached segments=%s, incoming segments=%s",
+                    relfilename,
+                    len(cache_entry['segments']),
+                    len(covdata['segments']),
                 )
             cache_entry['summary'] = covdata['summary']
 
