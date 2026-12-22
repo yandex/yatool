@@ -8,8 +8,12 @@ import devtools.ya.core.config
 logger = logging.getLogger(__name__)
 
 
+class SuiteDependencyError(ValueError):
+    """A missing or ambiguous suite dependency with a user-facing diagnostic."""
+
+
 def _format_exception(exc):
-    if six.PY2:
+    if six.PY2 or isinstance(exc, SuiteDependencyError):
         return "{}".format(exc)
     else:
         return "".join(traceback.format_exception(exc))

@@ -3,6 +3,7 @@ import fnmatch
 import logging
 import os
 import sys
+import typing
 
 import six
 
@@ -16,6 +17,7 @@ from devtools.ya.test import facility
 from devtools.ya.test.test_types import common
 import devtools.ya.core.config
 import devtools.ya.test.const
+import devtools.ya.test.error
 import devtools.ya.test.util.tools
 import devtools.ya.test.test_node.cmdline as cmdline
 
@@ -732,7 +734,15 @@ class GoFmtTestSuite(PyLintTestSuite):
         return False
 
 
+class _OutputIndex(typing.Protocol):
+    def get_uids_by_outputs(self, output: str) -> list[str]: ...
+
+
 class GoVetTestSuite(PyLintTestSuite):
+    def get_suite_files(self) -> list[str]:
+        # gobuild joins the report name with the host separator. The graph uses '/'.
+        return [path.replace('\\', '/') for path in super().get_suite_files()]
+
     def get_type(self):
         return GOVET_TEST_TYPE
 
@@ -740,8 +750,23 @@ class GoVetTestSuite(PyLintTestSuite):
     def class_type(self):
         return devtools.ya.test.const.SuiteClassType.STYLE
 
-    def get_test_dependencies(self):
-        return [self.project_path]
+    def get_test_dependencies(self) -> list[str]:
+        # run_go_vet reads only the reports. Depending on the whole project can
+        # bring in both PIC and non-PIC C++ archives with the same output path.
+        return self._files + self.meta.custom_dependencies.split()
+
+    def setup_dependencies(self, graph: _OutputIndex) -> None:
+        # Validate before platform graphs merge. At injection time an unresolved
+        # dependency would only trigger a warning and skip the check.
+        for report in self._files:
+            producers = set(graph.get_uids_by_outputs(report))
+            if len(producers) != 1:
+                raise devtools.ya.test.error.SuiteDependencyError(
+                    f"Expected one producer for govet report {report}, found {sorted(producers)}"
+                )
+        super().setup_dependencies(graph)
+        if errors := self.get_dependency_errors():
+            raise devtools.ya.test.error.SuiteDependencyError(errors[0])
 
     def get_checker(self, opts, dist_build, out_path):
         return 'run_go_vet'

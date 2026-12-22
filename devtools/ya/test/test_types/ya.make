@@ -30,6 +30,7 @@ PEERDIR(
     devtools/ya/test/common
     devtools/ya/test/const
     devtools/ya/test/dependency
+    devtools/ya/test/error
     devtools/ya/test/facility
     devtools/ya/test/system/env
     devtools/ya/test/system/process # TODO get rid off
