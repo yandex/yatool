@@ -2674,6 +2674,7 @@ class YaMake:
                             build_directory=self.opts.requested_build_directory,
                             nice_increment=larry_client.command_nice_increment(self.opts, client_address),
                             keep_build_roots=self.opts.keep_temps,
+                            private_net_ns=self.opts.private_net_ns,
                             enforce_output_size=self.opts.limit_build_root_size,
                             max_output_size=limits.get_max_result_size() if self.opts.limit_build_root_size else 0,
                             build_threads=self.ctx.threads,
