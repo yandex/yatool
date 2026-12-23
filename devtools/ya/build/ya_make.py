@@ -1587,10 +1587,11 @@ class Context:
                 app_ctx.evlog.get_writer('yt_store')('execution-selection', **selection)
 
         self.larry_warming_plan = yt_local_warming.select_local_larry(
-            opts,
-            self.dist_cache,
-            getattr(self._cache_factory, 'warming_yt_profile', None),
-            warming_probe_uid,
+            opts=opts,
+            cache=self.dist_cache,
+            profile=getattr(self._cache_factory, 'warming_yt_profile', None),
+            probe_uid=warming_probe_uid,
+            build_threads=self.threads,
             read_password=self._cache_factory._read_bazel_password,
             read_token=lambda: get_yt_token(opts),
             initially_present=len(getattr(self, 'yt_cached_results', ())),

@@ -162,7 +162,9 @@ def require_prepared_yt_selection(opts, cache, profile, probe_uid: str | None) -
     return profile
 
 
-def select_local_larry(opts, cache, profile, probe_uid, *, read_password, read_token, initially_present=0):
+def select_local_larry(
+    opts, cache, profile, probe_uid, *, build_threads: int, read_password, read_token, initially_present=0
+):
     """Resolve only the final local route, preserving the frontend's selection."""
     if opts.use_distbuild or getattr(opts, 'yt_local_warming_runner', 'classic') != 'larry-sync':
         return None
@@ -176,7 +178,7 @@ def select_local_larry(opts, cache, profile, probe_uid, *, read_password, read_t
         raise WarmingPreparationError('Larry warming requires a configured YT cache')
     if opts.yt_readonly and opts.yt_store_exclusive:
         raise WarmingPreparationError('Read-only Larry warming does not support --yt-store-exclusive')
-    if not opts.build_threads:
+    if not build_threads:
         raise WarmingPreparationError('Larry warming requires execution; configure-only does not warm the cache')
     if not getattr(opts, 'yt_selection_credential_matches_package', True):
         raise WarmingPreparationError(
@@ -187,9 +189,10 @@ def select_local_larry(opts, cache, profile, probe_uid, *, read_password, read_t
     elif profile is not None and not profile.matches(opts):
         raise WarmingPreparationError('YT selection and execution profiles differ')
     layers = from_build_options(
-        opts,
-        read_password,
+        options=opts,
+        read_password=read_password,
         address=client_address,
         read_yt_token=(lambda: profile.token) if profile is not None else read_token,
+        build_threads=build_threads,
     )
     return LocalWarmingPlan(address, tuple(layers), initially_present, getattr(opts, 'yt_local_warming_report', None))
