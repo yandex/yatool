@@ -5,6 +5,8 @@
 #include <library/cpp/digest/md5/md5.h>
 
 #include <util/generic/hash_set.h>
+#include <util/generic/yexception.h>
+#include <util/string/escape.h>
 
 #include <ranges>
 #include <span>
@@ -86,16 +88,39 @@ namespace NYa::NGraph {
         }
     }
 
-    static void AddNode(TNodeList& nodeList, TUid uid, THashMap<TUid, TNodePtr>& nodesMap) {
-        // nodesMap has 2 purposes: getting a node by an uid or mark an uid as already visited
-        if (TNodePtr node = nodesMap.at(uid)) {
-            nodeList.push_back(node);
-            nodesMap[uid] = {}; // mark node as visited (zero pointer)
-            for (TUid uid : node->Deps) {
-                AddNode(nodeList, uid, nodesMap);
+    namespace {
+        void AppendParentField(yexception& error, TStringBuf label, TStringBuf value) {
+            constexpr size_t MaxFieldBytes = 256;
+            error << label << '"' << EscapeC(value.substr(0, MaxFieldBytes)) << '"';
+            if (value.size() > MaxFieldBytes) {
+                error << " (truncated)";
             }
         }
-    }
+
+        void AddNode(TNodeList& nodeList, TUid uid, THashMap<TUid, TNodePtr>& nodesMap, const TNode* parent) {
+            TNodePtr node;
+            try {
+                node = nodesMap.at(uid);
+            } catch (yexception& e) {
+                if (parent) {
+                    // Report the broken edge separately so buids can read the missing UID from the first line.
+                    AppendParentField(e, "\nParent node uid=", parent->Uid.Get());
+                    if (!parent->Outputs.empty()) {
+                        AppendParentField(e, ", first output=", parent->Outputs.front().Get());
+                    }
+                }
+                throw;
+            }
+
+            if (node) {
+                nodeList.push_back(node);
+                nodesMap[uid] = {}; // Mark the node as visited.
+                for (TUid dep : node->Deps) {
+                    AddNode(nodeList, dep, nodesMap, node.Get());
+                }
+            }
+        }
+    } // namespace
 
     void TGraph::Strip() {
         // Remove duplicate resources
@@ -118,7 +143,7 @@ namespace NYa::NGraph {
         }
         Graph.clear();
         for (TUid uid : Result) {
-            AddNode(Graph, uid, nodesMap);
+            AddNode(Graph, uid, nodesMap, nullptr);
         }
     }
 
