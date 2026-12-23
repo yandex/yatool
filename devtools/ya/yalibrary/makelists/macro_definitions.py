@@ -1,4 +1,5 @@
 from . import mk_common
+from yalibrary.makelists import macro_signatures
 
 import functools
 from collections import deque
@@ -12,8 +13,9 @@ TYPE_VALUE = 200
 TYPE_COMMENT = 300
 TYPE_COMM_ELEMENT = 301
 TYPE_COMM_INSIDE = 302
+TYPE_COMM_TRAILING = 303
 
-# These macros will be formatted in columnar format despite number of elements, i. e.
+# These macros use columns, except for a compact single positional item, e.g.
 # PEERDIR(
 #     lib1
 #     lib2
@@ -34,6 +36,13 @@ COLUMNAR_LIST_MACROS = {
     'RESOURCE_FILES',
     'SRCS',
     'TEST_SRCS',
+    'RESOURCE',
+    'RUN_PROGRAM',
+    'RUN_PYTHON3',
+    'RUN_PY3_PROGRAM',
+    'RUN_LUA',
+    'RUN_JAVA_PROGRAM',
+    'LUA',
 }
 
 ONE_LINE_MACROS = {
@@ -69,6 +78,322 @@ ONE_LINE_MACROS = {
 }
 
 MAX_OUTPUT_STRING_LEN = 110
+MAX_COMPACT_CALL_LEN = 80
+MAX_MERGED_LIST_LINES = 512
+
+
+class ArgumentLayout(object):
+    # Keep macro-specific syntax out of the lexer: the same word can be a flag,
+    # a single-value parameter, or a list parameter in different macros. Styling
+    # needs these boundaries to make each argument's scope visible without
+    # changing the AST used by project-editing tools. Existing typed values
+    # (e.g. GLOBAL sources) retain their own parsers and formatting.
+    def __init__(
+        self,
+        keywords=None,
+        prefixes=(),
+        positional_arity=1,
+        leading_flags=(),
+        command=False,
+        literal_keyword_values=False,
+        option_pairs=False,
+        coalesce_named_lists=True,
+    ):
+        # type: (tp.Optional[tp.Dict[str, tp.Optional[int]]], tp.Iterable[str], tp.Optional[int], tp.Iterable[str], bool, bool, bool, bool) -> None
+        # Arity 0 denotes a switch, 1 a scalar, and None a list up to the next keyword.
+        # Prefixes may chain before one value; leading flags apply once each before positional values.
+        self.keywords = keywords or {}
+        self.prefixes = frozenset(prefixes)
+        self.positional_arity = positional_arity
+        self.leading_flags = frozenset(leading_flags)
+        self.command = command
+        self.option_pairs = command or option_pairs
+        self.literal_keyword_values = literal_keyword_values
+        self.coalesce_named_lists = coalesce_named_lists
+
+    def groups(self, nodes):
+        # type: (tp.Iterable[Node]) -> tp.Iterator[tp.List[Node]]
+        group = []
+        remaining = self.positional_arity
+        pending_prefix = False
+        pending_literal_value = False
+        leading_flags = set(self.leading_flags)
+        for node in nodes:
+            if node.node_type != TYPE_VALUE:
+                group.append(node)
+                continue
+
+            name = mk_common.literal_argument(node.name) or node.name
+            prefix = name in self.prefixes and not pending_literal_value
+            keyword = name in self.keywords and not pending_literal_value
+            pending_literal_value = False
+            leading_flag = name in leading_flags
+            if leading_flag:
+                leading_flags.remove(name)
+            else:
+                leading_flags.clear()
+            if prefix or keyword or leading_flag:
+                if group and not (prefix and pending_prefix):
+                    yield group
+                    group = []
+                group.append(node)
+                pending_prefix = prefix
+                remaining = 1 if prefix else self.keywords.get(name, 0)
+                pending_literal_value = self.literal_keyword_values and keyword and remaining == 1
+            else:
+                group.append(node)
+                pending_prefix = False
+                if remaining is not None:
+                    remaining -= 1
+
+            if remaining == 0:
+                yield group
+                group = []
+                remaining = self.positional_arity
+
+        if group:
+            yield group
+
+    def _coalesced_groups(self, nodes):
+        # type: (tp.Iterable[Node]) -> tp.Iterator[tp.List[Node]]
+        # ymake accumulates repeated array keywords (NAME[]). Coalesce complete
+        # adjacent groups for display, keeping the editing AST and comments intact.
+        previous = []
+        previous_name = None
+        for group in self.groups(nodes):
+            name = (
+                group[0].name
+                if self.coalesce_named_lists
+                and len(group) > 1
+                and group[0].name in self.keywords
+                and self.keywords[group[0].name] is None
+                # Brackets reset ymake's argument scope. Quoted words may be
+                # keywords after ymake unquotes them, as can variable expansion
+                # or splitting escaped atoms when forwarding to another macro.
+                and all(
+                    node.node_type == TYPE_VALUE
+                    and not node.children
+                    and node.name not in ('[', ']')
+                    and '"' not in node.name
+                    and "'" not in node.name
+                    and '$' not in node.name
+                    and '\\' not in node.name
+                    and '\n' not in node.name
+                    and '\r' not in node.name
+                    for node in group
+                )
+                else None
+            )
+            if name is not None and name == previous_name and len(previous) + len(group) - 1 <= MAX_MERGED_LIST_LINES:
+                previous.extend(group[1:])
+            else:
+                if previous:
+                    yield previous
+                previous = group
+                previous_name = name
+        if previous:
+            yield previous
+
+    @staticmethod
+    def _option_pair_starts(nodes, command_pending, options_ended):
+        # type: (tp.List[Node], bool, bool) -> tp.Tuple[tp.Set[int], bool]
+        # CLI signatures are unavailable here. This visual heuristic keeps an
+        # option with its sole following value; it never changes argument order.
+        # Multiple values stay columnar, and comments must not be crossed.
+        pairs = set()
+        for index, node in enumerate(nodes):
+            if node.node_type != TYPE_VALUE:
+                continue
+            if command_pending:
+                command_pending = False
+                continue
+            option = mk_common.literal_argument(node.name)
+            option = node.name if option is None else option
+            if option == '--':
+                options_ended = True
+            if (
+                options_ended
+                or not option.startswith('-')
+                or option == '-'
+                or '=' in option
+                or any(child.node_type == TYPE_COMMENT for child in node.children)
+                or index + 1 == len(nodes)
+            ):
+                continue
+            value = nodes[index + 1]
+            if value.node_type != TYPE_VALUE or (mk_common.literal_argument(value.name) or value.name).startswith('-'):
+                continue
+            following = index + 2
+            while following < len(nodes) and nodes[following].node_type != TYPE_VALUE:
+                following += 1
+            if following == len(nodes) or (
+                mk_common.literal_argument(nodes[following].name) or nodes[following].name
+            ).startswith('-'):
+                pairs.add(index)
+        return pairs, options_ended
+
+    def write(self, nodes):
+        # type: (tp.Iterable[Node]) -> tp.List[str]
+        # Lists need a stable item-per-line layout for reviewable additions and
+        # removals. Scalar parameters and prefixes instead belong with one value.
+        out = []
+        command_pending = self.command
+        options_ended = False
+        for group in self._coalesced_groups(nodes):
+            first_value = next((node for node in group if node.node_type == TYPE_VALUE), None)
+            first_name = (mk_common.literal_argument(first_value.name) or first_value.name) if first_value else None
+            columnar = first_name in self.keywords and self.keywords[first_name] is None
+            # Width is soft for fixed-arity groups: a wrapped resource pair or
+            # scalar parameter would hide the relationship styling should show.
+            wrap_positional = (
+                self.positional_arity is None and first_value is not None and first_name not in self.keywords
+            )
+            command_group = self.command and wrap_positional
+            pair_group = self.option_pairs and wrap_positional
+            option_pairs = set()
+            if pair_group:
+                option_pairs, options_ended = self._option_pair_starts(group, command_pending, options_ended)
+            indent = '    ' if command_group and not command_pending else ''
+            list_pending = columnar
+            line = ''
+            for index, node in enumerate(group):
+                if node.node_type != TYPE_VALUE:
+                    if line:
+                        out.append(line)
+                        line = ''
+                    out.extend(indent + part for part in node._write())
+                    continue
+
+                # Value names are indivisible here: wrapping a quoted argument
+                # inside its name would change the string passed to ymake.
+                value_lines = node._write_atom()
+                if list_pending:
+                    out.extend(value_lines)
+                    list_pending = False
+                    indent = '    '
+                    continue
+                if command_group and command_pending:
+                    out.extend(value_lines)
+                    command_pending = False
+                    indent = '    '
+                    continue
+                if len(value_lines) != 1:
+                    if line:
+                        out.append(line)
+                        line = ''
+                    out.extend(indent + part for part in value_lines)
+                    continue
+                value = value_lines[0]
+                join_previous = (
+                    index - 1 in option_pairs
+                    if pair_group
+                    else not columnar
+                    and (not wrap_positional or len(line) + len(value) + 1 <= MAX_OUTPUT_STRING_LEN - 4)
+                )
+                if line and join_previous:
+                    line += ' ' + value
+                else:
+                    if line:
+                        out.append(line)
+                    line = indent + value
+                if any(child.node_type == TYPE_COMMENT for child in node.children):
+                    out.append(line)
+                    line = ''
+            if line:
+                out.append(line)
+        return out
+
+
+# Named arguments are derived from configuration signatures. Only opaque
+# built-ins/plugins and layout properties absent from signatures belong here.
+ARGUMENT_LAYOUTS = {name: ArgumentLayout(keywords=keywords) for name, keywords in macro_signatures.KEYWORDS.items()}
+ARGUMENT_LAYOUTS.update(
+    {
+        'CHECK_DEPENDENT_DIRS': ArgumentLayout(
+            keywords={'DENY': 0, 'ALLOW_ONLY': 0, 'ALL': 0, 'PEERDIRS': 0}, prefixes=('GLOB', 'EXCEPT')
+        ),
+        # These stateful built-ins have opaque signatures. The editing model
+        # normally prints their modifiers; lexical fallback needs the same pairs.
+        'PY_SRCS': ArgumentLayout(
+            keywords={
+                'NAMESPACE': 1,
+                'MAIN': 1,
+                'TOP_LEVEL': 0,
+                'DEPENDS': 1,
+                'OBJECT_DEPENDS': 1,
+                'SELECTIVE_INPUTS': 0,
+                'CYTHON_C': 0,
+                'CYTHON_C_H': 0,
+                'CYTHON_C_API_H': 0,
+                'CYTHON_CPP': 0,
+                'CYTHON_CPP_H': 0,
+                'CYTHON_CPP_API_H': 0,
+                'CYTHON_DIRECTIVE': 1,
+                'CYTHONIZE_PY': 0,
+                'SWIG_C': 0,
+                'SWIG_CPP': 0,
+                '_MR': 0,
+            },
+            prefixes=('GLOBAL',),
+            literal_keyword_values=True,
+        ),
+        'RESOURCE_FILES': ArgumentLayout(keywords={'PREFIX': 1}, literal_keyword_values=True),
+        'SRCS': ArgumentLayout(keywords={'DEPENDS': 1, 'OBJECT_DEPENDS': 1}, prefixes=('GLOBAL',)),
+        'PEERDIR': ArgumentLayout(prefixes=('ADDINCL',)),
+        'CFLAGS': ArgumentLayout(prefixes=('GLOBAL',)),
+        'CXXFLAGS': ArgumentLayout(prefixes=('GLOBAL',)),
+        # IDEA also inspects the raw argv, where a repeated list header can
+        # separate EXTERNAL from what would otherwise become a dependency.
+        'JAVA_SRCS': ArgumentLayout(
+            coalesce_named_lists=False,
+            keywords={
+                'SRCDIR': 1,
+                'PACKAGE_PREFIX': 1,
+                'RESOURCES': 0,
+                'SKIP_CHECK_SRCDIR': 0,
+                'FILES': None,
+                'EXCLUDE': None,
+            },
+        ),
+        'RESOURCE': ArgumentLayout(positional_arity=2, leading_flags=('DONT_PARSE', 'DONT_COMPRESS')),
+        # Flatc flags are argv without a leading program. Reuse CLI pairing at
+        # the normal list indentation; FLAGS... only declares list cardinality.
+        'FLATC_FLAGS': ArgumentLayout(positional_arity=None, option_pairs=True),
+        # EXECTEST's RUN is a Python plugin, so conf signatures cannot describe
+        # its markers. Each consumes one value (including repeated ENV), as in
+        # run_exectest.exectest.strip_markers; reuse command styling for its argv.
+        # Marker values are literal even when they match another marker's name.
+        'RUN': ArgumentLayout(
+            keywords={
+                'NAME': 1,
+                'ENV': 1,
+                'STDIN': 1,
+                'STDOUT': 1,
+                'STDERR': 1,
+                'CWD': 1,
+                'CANONIZE': 1,
+                'CANONIZE_LOCALLY': 1,
+                'CANONIZE_DIR': 1,
+                'CANONIZE_DIR_LOCALLY': 1,
+                'DIFF_TOOL': 1,
+                'DIFF_TOOL_TIMEOUT': 1,
+            },
+            positional_arity=None,
+            command=True,
+            literal_keyword_values=True,
+        ),
+    }
+)
+for _name in ('RUN_PROGRAM', 'RUN_PYTHON3', 'RUN_PY3_PROGRAM', 'RUN_LUA'):
+    if _name in macro_signatures.KEYWORDS:
+        ARGUMENT_LAYOUTS[_name] = ArgumentLayout(
+            keywords=macro_signatures.KEYWORDS[_name], positional_arity=None, command=True
+        )
+# RUN_JAVA_PROGRAM delegates its opaque Args... to this signature; LUA retains
+# the script parameter layout without assuming that it starts with a command.
+for _name, _signature in (('RUN_JAVA_PROGRAM', '_DO_2_RUN_JAR_PROGRAM'), ('LUA', 'RUN_LUA')):
+    if _signature in macro_signatures.KEYWORDS:
+        ARGUMENT_LAYOUTS[_name] = ArgumentLayout(keywords=macro_signatures.KEYWORDS[_signature], positional_arity=None)
 
 
 class MacroException(mk_common.MkLibException):
@@ -174,15 +499,21 @@ class Node(object):
 
         return nodes
 
+    def _layout_values(self):
+        return [self]
+
     def _write(self):
-        is_top = True
         out = []
+        previous = None
         for child in self.children:
-            if not is_top and out:
-                out.append('')
-            if is_top:
-                is_top = False
-            out += child._write()
+            child_out = child._write()
+            # Empty PEERDIR nodes disappear during serialization. Their
+            # separators must disappear in the same pass as the nodes.
+            if child_out:
+                if out and previous.node_type != TYPE_COMM_INSIDE:
+                    out.append('')
+                out += child_out
+                previous = child
 
         return out
 
@@ -295,7 +626,7 @@ class Macro(Node):
             return Flags(name)
         elif name == 'ADDINCL':
             return Addincl()
-        elif name in ['RUN_PYTHON3', 'LUA', 'RUN_PROGRAM']:
+        elif name in ['RUN_PYTHON3', 'RUN_PY3_PROGRAM', 'RUN_LUA', 'LUA', 'RUN_PROGRAM', 'RUN_JAVA_PROGRAM']:
             return Script(name)
         elif name in ['ARCHIVE', 'ARCHIVE_ASM', 'BUILD_MNS']:
             return Archive(name)
@@ -313,6 +644,10 @@ class Macro(Node):
             return StringMacro(name)
         else:
             return Macro(name)
+
+    def parse_tokens_for_style(self, tokens):
+        # Typed editing adapters may normalize fields; styling preserves order.
+        self.parse_tokens(tokens)
 
     def parse_tokens(self, tokens):
         from .com_handler import CommentsHandler
@@ -359,13 +694,66 @@ class Macro(Node):
         value_output += self._write_children([TYPE_MACRO_MODIFIER])
         value_output += self._write_children([TYPE_VALUE, TYPE_COMM_ELEMENT])
 
+        layout = ARGUMENT_LAYOUTS.get(self.name)
         string = '{name}('.format(name=self.name)
+        candidate = string + ' '.join(value_output) + ')'
+        values = [
+            node
+            for node in self.children
+            if node.node_type not in (TYPE_MACRO, TYPE_COMM_TRAILING)
+            and (node.node_type != TYPE_MACRO_MODIFIER or node._write())
+        ]
+        fixed_arity = macro_signatures.FIXED_POSITIONAL_ARITIES.get(self.name)
+        # A fixed scalar tuple (e.g. a version) is one compact call, not a list.
+        # Measure before parent blocks indent it, and keep comments and typed
+        # editing values on their existing specialized serialization paths.
+        fixed_scalars = (
+            fixed_arity is not None
+            and len(values) == fixed_arity
+            and all(type(node) is Value and not node.children for node in values)
+        )
+        positional_list = (self.name in macro_signatures.VARIADIC_MACROS or isinstance(self, _GenericSrcs)) and all(
+            isinstance(node, Value) and node._is_single_argument() for node in values
+        )
+        # A short singleton needs no list scaffolding. Inspect lexical values,
+        # not rendered lines: GLOBAL source.cpp is one editable node but two
+        # arguments, while a quoted path with spaces is one argument.
+        compact_list = (
+            (positional_list or self.name in COLUMNAR_LIST_MACROS)
+            and len(values) == 1
+            and isinstance(values[0], Value)
+            and values[0]._is_single_argument()
+            and not values[0].children
+            and len(candidate) <= MAX_COMPACT_CALL_LEN
+            and '\n' not in candidate
+            and '\r' not in candidate
+            and (
+                layout is None
+                or (
+                    layout.positional_arity == 1
+                    and not layout.option_pairs
+                    and values[0].name not in layout.keywords
+                    and values[0].name not in layout.prefixes
+                    and values[0].name not in layout.leading_flags
+                )
+            )
+        )
+        inline = (
+            len(candidate) <= MAX_COMPACT_CALL_LEN and '\n' not in candidate and '\r' not in candidate
+            if fixed_scalars
+            else len(value_output) == 1 and value_output[0].find('#') == -1
+        )
         if not value_output:
             string += ')'
             out.append(string)
-        elif len(value_output) == 1 and value_output[0].find('#') == -1 and self.name not in COLUMNAR_LIST_MACROS:
-            string += '{val})'.format(val=value_output[0])
-            out.append(string)
+        elif compact_list or (
+            inline
+            and not positional_list
+            and self.name not in COLUMNAR_LIST_MACROS
+            and (self.name not in macro_signatures.MODULE_ALIASES or len(candidate) <= MAX_COMPACT_CALL_LEN)
+            and (layout is None or not layout.option_pairs)
+        ):
+            out.append(candidate)
         else:
             out.append(string)
             for line in value_output:
@@ -376,10 +764,45 @@ class Macro(Node):
         return out
 
     def _write_children(self, types):
+        if (
+            type(self) is Macro
+            and self.name in macro_signatures.MODULE_ALIASES
+            and types == [TYPE_VALUE, TYPE_COMM_ELEMENT]
+        ):
+            # Lexical fallback still has a project header. Keep the first value
+            # literal (a project may be named PREFIX), then lay out its parameters.
+            # Project parsers inspect raw argv, so repeated EXPORTS must survive.
+            values = [node for node in self.children if node.node_type in types]
+            first_value = next((i for i, node in enumerate(values) if node.node_type == TYPE_VALUE), len(values))
+            split = next(
+                (
+                    i
+                    for i in range(first_value + 1, len(values))
+                    if values[i].node_type == TYPE_VALUE
+                    and (mk_common.literal_argument(values[i].name) or values[i].name) in ('PREFIX', 'EXPORTS')
+                ),
+                len(values),
+            )
+            return ArgumentLayout(positional_arity=None).write(values[:split]) + ArgumentLayout(
+                keywords={'EXPORTS': None, 'PREFIX': 1}, literal_keyword_values=True, coalesce_named_lists=False
+            ).write(values[split:])
+        layout = ARGUMENT_LAYOUTS.get(self.name)
+        if layout is not None and types == [TYPE_VALUE, TYPE_COMM_ELEMENT]:
+            return layout.write(
+                value for node in self.children if node.node_type in types for value in node._layout_values()
+            )
         out = []
         for node in self.children:
             if node.node_type in types:
                 out += node._write()
+        return out
+
+    def _write_trailing_comment(self, out):
+        # A comment after ')' belongs to that macro's header, including IF
+        # and ELSE headers whose output also contains nested macros.
+        for node in self.children:
+            if node.node_type == TYPE_COMM_TRAILING:
+                out[-1] += ' ' + node.name.rstrip('\n')
         return out
 
     def _write_if_block(self):
@@ -389,7 +812,7 @@ class Macro(Node):
         comments = get_comments_blocks(self.children)
 
         for node in self.children:
-            if node.node_type == TYPE_VALUE:
+            if node.node_type in (TYPE_VALUE, TYPE_COMM_ELEMENT):
                 value_nodes.append(node)
             elif node.node_type in [TYPE_MACRO, TYPE_COMM_INSIDE]:
                 macro_nodes.append(node)
@@ -402,19 +825,26 @@ class Macro(Node):
         else:
             string = '{name} ('.format(name=self.name)
 
-        for node in value_nodes:
-            string += '{val} '.format(val=node.name)
-
-        if string.endswith(' '):
-            string = string[: len(string) - 1] + ')'
+        if any(node.node_type == TYPE_COMM_ELEMENT or node.children for node in value_nodes):
+            out.append(string)
+            out.extend('    ' + line for line in ArgumentLayout(positional_arity=None).write(value_nodes))
+            out.append(')')
         else:
-            string += ')'
+            out.append(string + ' '.join(node.name for node in value_nodes) + ')')
 
-        out.append(string)
+        self._write_trailing_comment(out)
 
+        # Separate macros as in module bodies, keeping branch boundaries and
+        # standalone comments next to the statements they introduce.
+        previous = None
         for node in macro_nodes:
             if node.name not in ['ELSE', 'ELSEIF', 'ENDIF']:
                 node_out = node._write()
+                if not node_out:
+                    continue
+                if previous is not None and previous.node_type != TYPE_COMM_INSIDE:
+                    out.append('')
+                previous = node
                 for string in node_out:
                     if string:
                         out.append('    ' + string)
@@ -430,13 +860,16 @@ class Macro(Node):
         if self.name in ['IF', 'ELSEIF', 'ELSE']:
             out += self._write_if_block()
         else:
-            out += self._write_macro()
+            out += self._write_trailing_comment(self._write_macro())
+            previous = None
             for node in self.children:
                 if node.node_type in [TYPE_MACRO, TYPE_COMM_INSIDE]:
                     node_out = node._write()
                     if node_out:
-                        out.append('')
-                    out += node_out
+                        if previous is None or previous.node_type != TYPE_COMM_INSIDE:
+                            out.append('')
+                        out += node_out
+                        previous = node
 
         return out
 
@@ -462,58 +895,20 @@ class Value(Node):
     def __hash__(self):
         return hash(self.name)
 
+    def _is_single_argument(self):
+        # Composite editing values opt in only for their unmodified form.
+        return type(self) is Value
+
+    def _write_atom(self):
+        # type: () -> tp.List[str]
+        comments = [line for child in self.children if child.node_type == TYPE_COMMENT for line in child._write()]
+        return ['{} {}'.format(self.name, comments[0])] + comments[1:] if comments else [self.name]
+
     def _write(self):
-        out = []
-
-        nodes = []
-        for node in self.children:
-            if node.node_type == TYPE_COMMENT:
-                nodes.extend(node._write())
-
-        comments = ' '.join(nodes)
-
-        if len(self.name) + len(comments) > MAX_OUTPUT_STRING_LEN:
-            if len(self.name) < MAX_OUTPUT_STRING_LEN:
-                out.append(comments)
-                out.append(self.name)
-            else:
-                words = self.name.split()
-                first = True
-                string = []
-                cur_len = 0
-                i = 0
-                while i < len(words):
-                    if (
-                        cur_len + len(words[i]) <= MAX_OUTPUT_STRING_LEN
-                        or not cur_len
-                        and len(words[i]) > MAX_OUTPUT_STRING_LEN
-                    ):
-                        cur_len = cur_len + len(words[i])
-                        string.append(words[i])
-                    else:
-                        if first:
-                            out.append(' '.join(string))
-                            first = False
-                        else:
-                            out.append(' '.join(['    '] + string))
-                        string = []
-                        cur_len = 0
-                        i -= 1
-
-                    i += 1
-
-                if string:
-                    out.append(' '.join(string if first else ['    '] + string))
-
-                if comments:
-                    out[-1] += ' ' + comments
-        else:
-            if comments:
-                out.append('{val} {com}'.format(val=self.name, com=comments))
-            else:
-                out.append(self.name)
-
-        return out
+        # A value can be a quoted literal or a typed composite. Splitting its
+        # text on whitespace changes literals and can move comments before
+        # their values. Layout writers may wrap between values, never inside.
+        return self._write_atom()
 
 
 class Comment(Node):
@@ -525,6 +920,12 @@ class Comment(Node):
         if out[-1] == '':
             out = out[:-1]
         return out
+
+
+class TrailingComment(Comment):
+    def __init__(self, name):
+        super(TrailingComment, self).__init__(name)
+        self.node_type = TYPE_COMM_TRAILING
 
 
 class CommElement(Node):
@@ -761,6 +1162,8 @@ class Project(Macro):
         for token in tokens:
             while True:
                 if state == START:
+                    if not token.value or token.value is mk_common.V_END:
+                        break
                     if token.value:
                         val_obj = ProjectValue('')
                         state = VALUE
@@ -791,6 +1194,9 @@ class Project(Macro):
                         state = MOD
                         break
                 elif state == PREFIX:
+                    if token.value is mk_common.V_END:
+                        state = END
+                        continue
                     val_obj.prefix = token.value
                     state = MOD
                     break
@@ -863,23 +1269,36 @@ class ProjectValue(Value):
         self._prefix = pref
         self._update()
 
-    def _update(self):
-        value = []
-        if self._project_name:
-            value.append(self._project_name)
-        if self._major_version:
-            value.append(self._major_version)
-        if self._minor_version:
-            value.append(self._minor_version)
+    def _argument_groups(self):
+        # type: () -> tp.Tuple[tp.List[str], tp.List[str]]
+        positional = [value for value in (self._project_name, self._major_version, self._minor_version) if value]
+        parameters = []
         if self._exports:
-            value.append('EXPORTS')
-            for exp in self._exports:
-                value.append(exp)
+            parameters.append('EXPORTS')
+            parameters.extend(self._exports)
         if self._prefix:
-            value.append('PREFIX')
-            value.append(self._prefix)
+            parameters.extend(('PREFIX', self._prefix))
+        return positional, parameters
 
-        self.name = ' '.join(value)
+    def _update(self):
+        positional, parameters = self._argument_groups()
+        self.name = ' '.join(positional + parameters)
+
+    def _write(self):
+        # Project-editing tools keep one composite value, but it contains several
+        # argv tokens. Reuse argument layouts on the fields instead of splitting
+        # their joined text, which would corrupt quoted names or export paths.
+        # Preserve repeated EXPORTS: the module parser consumes one value per marker.
+        self._update()
+        positional, parameters = self._argument_groups()
+        positional_values = [Value(value) for value in positional]
+        parameter_values = [Value(value) for value in parameters]
+        values = positional_values + parameter_values
+        if values:
+            values[-1].children = self.children
+        return ArgumentLayout(positional_arity=None).write(positional_values) + ArgumentLayout(
+            keywords={'EXPORTS': None, 'PREFIX': 1}, literal_keyword_values=True, coalesce_named_lists=False
+        ).write(parameter_values)
 
 
 class Owner(Macro):
@@ -980,6 +1399,9 @@ class Peerdir(Macro):
                 elif state == MOD:
                     if token.comment and token.comment not in comments:
                         comments.append(token.comment)
+                    if token.value is mk_common.V_END:
+                        state = END
+                        continue
                     if not token.value:
                         break
                     if token.value == 'ADDINCL':
@@ -1015,6 +1437,9 @@ class PeerdirValue(Value):
         super(PeerdirValue, self).__init__(name)
         self._path = name
         self._modifier = ''
+
+    def _is_single_argument(self):
+        return not self.modifier
 
     def _update(self):
         if self._modifier:
@@ -1137,6 +1562,9 @@ class _GenericSrcs(Macro):
                 elif state == MODIFIER_VALUE:
                     if token.comment and token.comment not in comments:
                         comments.append(token.comment)
+                    if token.value is mk_common.V_END:
+                        state = END
+                        continue
                     if not token.value:
                         break
                     val_obj.value = token.value
@@ -1152,6 +1580,9 @@ class _GenericSrcs(Macro):
                 elif state == VALUE:
                     if token.comment and token.comment not in comments:
                         comments.append(token.comment)
+                    if token.value is mk_common.V_END:
+                        state = END
+                        continue
                     if not token.value:
                         break
                     val_obj.filepath = token.value
@@ -1173,6 +1604,9 @@ class _GenericSrcs(Macro):
                 elif state == DEPENDS:
                     if token.comment and token.comment not in comments:
                         comments.append(token.comment)
+                    if token.value is mk_common.V_END:
+                        state = END
+                        continue
                     if not token.value:
                         break
                     val_obj.depends.append(token.value)
@@ -1181,6 +1615,9 @@ class _GenericSrcs(Macro):
                 elif state == OBJECT_DEPENDS:
                     if token.comment and token.comment not in comments:
                         comments.append(token.comment)
+                    if token.value is mk_common.V_END:
+                        state = END
+                        continue
                     if not token.value:
                         break
                     val_obj.object_depends.append(token.value)
@@ -1251,6 +1688,9 @@ class ResourceFiles(_GenericSrcs):
                 elif state == PREFIX_VALUE:
                     if token.comment and token.comment not in comments:
                         comments.append(token.comment)
+                    if token.value is mk_common.V_END:
+                        state = END
+                        continue
                     if not token.value:
                         break
                     val_obj.value = token.value
@@ -1258,6 +1698,9 @@ class ResourceFiles(_GenericSrcs):
                 elif state == VALUE:
                     if token.comment and token.comment not in comments:
                         comments.append(token.comment)
+                    if token.value is mk_common.V_END:
+                        state = END
+                        continue
                     if not token.value:
                         break
                     val_obj.filepath = token.value
@@ -1304,6 +1747,14 @@ class Srcs(_GenericSrcs):
 
     def __init__(self):
         super(Srcs, self).__init__(self.NAME)
+
+    def parse_tokens_for_style(self, tokens):
+        # SRCS can dispatch to PY_SRCS; the C++ model cannot represent its
+        # namespace/main fields, but formatting must keep those raw arguments.
+        if any(token.value in Macro.MODIFIERS['PY_SRCS'] for token in tokens):
+            Macro.parse_tokens(self, tokens)
+        else:
+            self.parse_tokens(tokens)
 
 
 class PySrcs(_GenericSrcs):
@@ -1380,6 +1831,9 @@ class SrcValue(Value):
         self._global_modifier = ''
         self._object_depends = []
         self._depends = []
+
+    def _is_single_argument(self):
+        return not (self.global_modifier or self.object_depends or self.depends)
 
     def _set_name(self):
         if self._global_modifier:
@@ -1458,17 +1912,21 @@ class Set(Macro):
             out.append('{com}'.format(com=comment))
 
         var_name = None
+        var_comment = False
         for node in self.children:
             if node.node_type == TYPE_VALUE and var_name is None:
                 var_name = node._write()
+                # Even an empty SET needs its closing parenthesis below an
+                # inline comment attached to the variable name.
+                var_comment = any(child.node_type == TYPE_COMMENT for child in node.children)
             elif node.node_type in [TYPE_VALUE, TYPE_COMM_ELEMENT]:
                 value_output.extend(node._write())
 
         string = '{name}({var_name}'.format(name=self.name, var_name='\n'.join(var_name or []))
-        if not value_output:
+        if not value_output and not var_comment:
             string += ')'
             out.append(string)
-        elif len(value_output) == 1 and value_output[0].find('#') == -1:
+        elif not var_comment and len(value_output) == 1 and value_output[0].find('#') == -1:
             string += '{space}{val})'.format(space=' ' if var_name else '', val=value_output[0])
             out.append(string)
         else:
@@ -1522,6 +1980,8 @@ class Flags(Macro):
                 elif state == VALUE:
                     if token.comment and token.comment not in comments:
                         comments.append(token.comment)
+                    if token.value is mk_common.V_END:
+                        break
                     if not token.value:
                         break
 
@@ -1543,6 +2003,9 @@ class FlagsValue(Value):
         super(FlagsValue, self).__init__(value)
         self._modifier = ''
         self._value = value
+
+    def _is_single_argument(self):
+        return not self.modifier
 
     @property
     def modifier(self):
@@ -1607,6 +2070,8 @@ class Addincl(Macro):
                 elif state == VALUE:
                     if token.comment and token.comment not in comments:
                         comments.append(token.comment)
+                    if token.value is mk_common.V_END:
+                        break
                     if not token.value:
                         break
 
@@ -1628,6 +2093,9 @@ class AddinclValue(Value):
         super(AddinclValue, self).__init__(value)
         self._modifier = ''
         self._value = value
+
+    def _is_single_argument(self):
+        return not self.modifier
 
     @property
     def modifier(self):
@@ -1652,68 +2120,8 @@ class AddinclValue(Value):
 
 
 class Script(Macro):
-    _SINGLE_VALUE_MODIFIERS = frozenset(('CWD', 'STDOUT', 'STDOUT_NOAUTO'))
-    _LIST_MODIFIERS = frozenset(('TOOL', 'IN', 'IN_NOPARSE', 'OUTPUT_INCLUDES', 'OUT', 'OUT_NOAUTO', 'ENV'))
-    _EXTRA_LIST_MODIFIERS = {
-        'RUN_PROGRAM': ('INDUCED_DEPS', 'IN_DEPS'),
-        'RUN_PYTHON3': ('INDUCED_DEPS', 'OUT_GLOBAL'),
-    }
-
     def __init__(self, name):
         super(Script, self).__init__(name)
-
-    def _write_macro(self):
-        out = get_comments_blocks(self.children)
-        values = [node for node in self.children if node.node_type in (TYPE_VALUE, TYPE_COMM_ELEMENT)]
-        if not values:
-            out.append('{}()'.format(self.name))
-            return out
-
-        out.append('{}('.format(self.name))
-        modifiers = self._SINGLE_VALUE_MODIFIERS.union(
-            self._LIST_MODIFIERS, self._EXTRA_LIST_MODIFIERS.get(self.name, ())
-        )
-        START, ARGUMENTS, SINGLE_VALUE, MODIFIER = range(4)
-        state = START
-        after_comment = False
-        for node in values:
-            if node.node_type == TYPE_COMM_ELEMENT:
-                indent = '    ' if state in (START, MODIFIER) else '        '
-                lines = node._write()
-                if lines:
-                    out.extend(indent + line for line in lines)
-                    after_comment = True
-                continue
-
-            # Use the parsed token for dispatch; the comment belongs only to the rendered line.
-            token = node.name
-            comments = []
-            for child in node.children:
-                if child.node_type == TYPE_COMMENT:
-                    comments.extend(child._write())
-            comment = ' '.join(comments)
-            text = '{} {}'.format(token, comment) if comment else token
-
-            if state == START:
-                out.append('    ' + text)
-                state = ARGUMENTS
-            elif state != SINGLE_VALUE and token in modifiers:
-                out.append('    ' + text)
-                state = SINGLE_VALUE if token in self._SINGLE_VALUE_MODIFIERS else ARGUMENTS
-            elif state == MODIFIER:
-                raise Exception("something gone wrong with serialization")
-            else:
-                wrap = state != SINGLE_VALUE and len(out[-1]) + len(text) + 1 > MAX_OUTPUT_STRING_LEN
-                if after_comment or wrap:
-                    out.append('        ' + text)
-                else:
-                    out[-1] += ' ' + text
-                if state == SINGLE_VALUE:
-                    state = MODIFIER
-            after_comment = bool(comment)
-
-        out.append(')')
-        return out
 
 
 class Archive(Macro):
@@ -1753,39 +2161,6 @@ class Archive(Macro):
 class Resource(Macro):
     def __init__(self):
         super(Resource, self).__init__('RESOURCE')
-
-    def _write_macro(self):
-        out = []
-        value_output = []
-        comments = get_comments_blocks(self.children)
-        for comment in comments:
-            out.append('{com}'.format(com=comment))
-
-        for node in self.children:
-            if node.node_type in [TYPE_VALUE, TYPE_COMM_ELEMENT]:
-                value_output.extend(node._write())
-
-        string = '{name}('.format(name=self.name)
-        if not value_output:
-            string += ')'
-            out.append(string)
-            return out
-
-        out.append(string)
-
-        value = []
-        for line in value_output:
-            if line.startswith('#'):
-                out.append('    ' + line)
-            else:
-                value.append(line)
-                if len(value) == 2:
-                    out.append('    ' + ' '.join(value))
-                    value = []
-
-        out.append(')')
-
-        return out
 
 
 class AddTestValue(Value):
@@ -1847,8 +2222,16 @@ class StringMacro(Macro):
     def __init__(self, name):
         super(StringMacro, self).__init__(name)
 
+    def parse_tokens_for_style(self, tokens):
+        if self.name in ARGUMENT_LAYOUTS or self.name in macro_signatures.FIXED_POSITIONAL_ARITIES:
+            Macro.parse_tokens(self, tokens)
+        else:
+            self.parse_tokens(tokens)
+
     def parse_tokens(self, tokens):
-        if tokens:
+        if any(token.comment for token in tokens):
+            super(StringMacro, self).parse_tokens(tokens)
+        elif tokens:
             self.children.append(
                 StringMacroValue(' '.join([token.value for token in tokens if token.value != mk_common.V_END]))
             )
@@ -1864,112 +2247,72 @@ class FromSandbox(Macro):
         super(FromSandbox, self).__init__('FROM_SANDBOX')
 
     def parse_tokens(self, tokens):
-        START = 1
-        RESOURCE = 2
-        MODE = 3
-        FILENAME = 4
-        PREFIX = 6
-        RENAME = 7
-        AUTOUPDATED = 8
-        END = 5
-
-        state = START
+        value = FromSandboxValue('', [])
+        state = 'mode'
+        pending_comments = []
         for token in tokens:
-            while True:
-                if state == START:
-                    if token.value == mk_common.V_END:
-                        break
+            if token.value == mk_common.V_END:
+                break
+            if not token.value:
+                if token.comment:
+                    pending_comments.append(token.comment + '\n')
+                continue
+            state, anchor = self._consume_field(value, state, token.value)
+            value.children.extend(ArgumentComment(comment, anchor) for comment in pending_comments)
+            pending_comments = []
+            if token.comment:
+                value.children.append(ArgumentComment(token.comment + '\n', anchor, inline=True))
+        value.children.extend(ArgumentComment(comment, None) for comment in pending_comments)
+        fields = value._argument_fields()
+        source_values = [token.value for token in tokens if token.value and token.value != mk_common.V_END]
+        source_comments = [token.comment + '\n' for token in tokens if token.comment]
+        field_values = [text for _, text in fields]
+        # Editors rely on normalized FromSandboxValue fields. Builder separately
+        # checks lexical representability when formatting rather than editing.
+        representable = sorted(source_values) == sorted(field_values)
+        # Keep incomplete groups and newer macro parameters intact even when
+        # the typed editing adapter cannot represent their grammar yet.
+        if (
+            not representable
+            or source_comments != [comment.name for comment in value.children]
+            or (not fields and source_comments)
+        ):
+            super(FromSandbox, self).parse_tokens(tokens)
+        elif fields:
+            value._make_value()
+            self.children.append(value)
 
-                    if not token.value:
-                        break
-
-                    if token.value:
-                        value_obj = FromSandboxValue('', [])
-                        state = MODE
-                elif state == MODE:
-                    if token.value == 'FILE':
-                        value_obj.is_archive = False
-                        break
-                    elif token.value == 'PREFIX':
-                        state = PREFIX
-                        break
-                    elif token.value == 'RENAME':
-                        state = RENAME
-                        break
-                    elif token.value in ['OUT', 'OUT_NOAUTO']:
-                        value_obj._out_token = token.value
-                        state = FILENAME
-                        break
-                    elif token.value == 'AUTOUPDATED':
-                        state = AUTOUPDATED
-                        break
-                    else:
-                        state = RESOURCE
-                elif state == RESOURCE:
-                    if token.value == mk_common.V_END:
-                        state = END
-                        continue
-                    value_obj.resource_id = token.value
-                    state = MODE
-                    break
-                elif state == PREFIX:
-                    value_obj.prefix = token.value
-                    state = MODE
-                    break
-                elif state == AUTOUPDATED:
-                    value_obj.autoupdated = token.value
-                    state = MODE
-                    break
-                elif state == RENAME:
-                    if token.value in ['OUT', 'OUT_NOAUTO']:
-                        value_obj._out_token = token.value
-                        state = FILENAME
-                        break
-                    if token.value == mk_common.V_END:
-                        state = END
-                        continue
-                    if token.value:
-                        value_obj.rename_files.append(token.value)
-                    break
-                elif state == FILENAME:
-                    if token.value == mk_common.V_END:
-                        state = END
-                        continue
-                    if token.value:
-                        value_obj.filenames.append(token.value)
-                    break
-                elif state == END:
-                    value_obj._make_value()
-                    self.children.append(value_obj)
-                    state = START
-
-    def _write(self):
-        values = list([x for x in self.children if isinstance(x, FromSandboxValue)])
-
-        if len(values) == 1 and len(values[0].filenames) == 1:
-            return super(FromSandbox, self)._write()
-
-        out = ['FROM_SANDBOX(']
-        for value in values:
-            output = (
-                ('FILE ' if not value.is_archive else '')
-                + str(value.resource_id)
-                + (' AUTOUPDATED {}'.format(value.autoupdated) if value.autoupdated else '')
-                + (' PREFIX {}'.format(value.prefix) if value.prefix else '')
-                + (' RENAME {}'.format(' '.join(value.rename_files)) if value.rename_files else '')
-                + ' '
-                + str(value._out_token)
-            )
-            if len(value.filenames) == 1:
-                output = ' '.join([output] + value.filenames)
-                out.append('    {}'.format(output))
-            else:
-                out.append('    {}'.format(output))
-                for filename in value.filenames:
-                    out.append('        {}'.format(filename))
-
-        out.append(')')
-        return out
+    @staticmethod
+    def _consume_field(node, state, value):
+        if state == 'prefix':
+            node.prefix = value
+            return 'mode', 'prefix'
+        if state == 'autoupdated':
+            node.autoupdated = value
+            return 'mode', 'autoupdated'
+        if state == 'files':
+            anchor = ('filenames', len(node.filenames))
+            node.filenames.append(value)
+            return state, anchor
+        if state == 'rename' and value not in ('OUT', 'OUT_NOAUTO'):
+            anchor = ('rename_files', len(node.rename_files))
+            node.rename_files.append(value)
+            return state, anchor
+        if value in ('OUT', 'OUT_NOAUTO'):
+            node._out_token = value
+            return 'files', 'out'
+        if value == 'FILE':
+            node.is_archive = False
+        elif value == 'PREFIX':
+            return 'prefix', value
+        elif value == 'AUTOUPDATED':
+            return 'autoupdated', value
+        elif value == 'RENAME':
+            return 'rename', value
+        else:
+            node.resource_id = value
+            return 'mode', 'resource_id'
+        return state, value
 
 
 class FromSandboxValue(Value):
@@ -1988,28 +2331,53 @@ class FromSandboxValue(Value):
         self._make_value()
         return super(FromSandboxValue, self)._write()
 
-    def _make_value(self):
-        parts = []
-
+    def _argument_fields(self):
+        fields = []
         if not self.is_archive:
-            parts.append('FILE')
-
-        parts.append(str(self.resource_id))
-
+            fields.append(('FILE', 'FILE'))
+        if self.resource_id:
+            fields.append(('resource_id', str(self.resource_id)))
         if self.autoupdated:
-            parts += ['AUTOUPDATED', self.autoupdated]
-
+            fields.extend([('AUTOUPDATED', 'AUTOUPDATED'), ('autoupdated', self.autoupdated)])
         if self.prefix:
-            parts += ['PREFIX', self.prefix]
-
+            fields.extend([('PREFIX', 'PREFIX'), ('prefix', self.prefix)])
         if self.rename_files:
-            parts.append('RENAME')
-            parts.extend(self.rename_files)
-
+            fields.append(('RENAME', 'RENAME'))
+            fields.extend((('rename_files', i), name) for i, name in enumerate(self.rename_files))
         if self._out_token:
-            parts.append(self._out_token)
-        parts.extend(self.filenames)
-        self.name = ' '.join(parts)
+            fields.append(('out', self._out_token))
+        fields.extend((('filenames', i), name) for i, name in enumerate(self.filenames))
+        return fields
+
+    def _make_value(self):
+        self.name = ' '.join(value for _, value in self._argument_fields())
+
+    def _layout_values(self):
+        # Keep the editing model (resource_id, filenames, etc.) authoritative.
+        # Comments follow semantic fields instead of a cached source string,
+        # so edits still use the same generated argument layout as styling.
+        comments = {}  # type: tp.Dict[object, tp.List[ArgumentComment]]
+        for comment in self.children:
+            if isinstance(comment, ArgumentComment):
+                comments.setdefault(comment.anchor, []).append(comment)
+        result = []
+        for anchor, text in self._argument_fields():
+            value = Value(text)
+            for comment in comments.get(anchor, ()):
+                if comment.inline:
+                    value.children.append(Comment(comment.name))
+                else:
+                    result.append(CommElement(comment.name))
+            result.append(value)
+        result.extend(CommElement(comment.name) for comment in comments.get(None, ()))
+        return result
+
+
+class ArgumentComment(Comment):
+    def __init__(self, name, anchor, inline=False):
+        super(ArgumentComment, self).__init__(name)
+        self.anchor = anchor
+        self.inline = inline
 
 
 class LicenseMacro(Macro):
@@ -2054,6 +2422,8 @@ class LicenseMacro(Macro):
                 self.children[-1].name = self.children[-1].name + ' {} {}'.format(WITH_TOKEN, token.value)
                 continue
             if token.value == WITH_TOKEN:
+                if not self.children:
+                    raise MacroException('Unexpected {} token at position {}'.format(token.value, i))
                 already_with = True
                 continue
 
@@ -2063,6 +2433,8 @@ class LicenseMacro(Macro):
             if token.value == AND_TOKEN:
                 pass
             elif token.value == OR_TOKEN:
+                if not self.children:
+                    raise MacroException('Unexpected {} token at position {}'.format(token.value, i))
                 self.children[-1] = LicenseOrMacroValue(self.children[-1].name, self.children[-1].comment)
             else:
                 latest.append(token)
@@ -2112,7 +2484,7 @@ class LicenseMacro(Macro):
         return list(item.key() for item in self.children)
 
     def _write(self):
-        values = list(self.children)
+        values = [node for node in self.children if node.node_type != TYPE_COMM_TRAILING]
 
         if len(values) == 1:
             return super(LicenseMacro, self)._write()
@@ -2138,7 +2510,7 @@ class LicenseMacro(Macro):
                 out.append('    {}{}'.format(value.key(), '' if i == len(values) - 1 else value.suffix()))
 
         out.append(')')
-        return out
+        return self._write_trailing_comment(out)
 
 
 class LicenseAndMacroValue(Value):

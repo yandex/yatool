@@ -18,6 +18,7 @@ import devtools.ya.test.const as const
 import exts.os2
 import yalibrary.display
 import yalibrary.makelists
+import yalibrary.makelists.mk_common
 import yalibrary.tools
 
 import devtools.ya.handlers.style.config as cfg
@@ -144,6 +145,14 @@ def select_suitable_stylers(
         # Skip files inside canondata prior to other checks
         # TODO: Python3.13 Use pathlib.PurePath.full_match
         return set()
+
+    # INCLUDE fragments often have custom .inc names. Honor an explicit
+    # yamake-only request for those files and for stdin without broadening
+    # recursive discovery to unrelated .inc files.
+    if tuple(file_types) == (StylerKind.YAMAKE,) and (
+        target.stdin or (target.passed_directly and target.path.suffix == '.inc')
+    ):
+        return {YaMake}
 
     matches = _SUFFIX_MAPPING.get(target.path.suffix, set()) | _NAME_MAPPING.get(target.path.name, set())
     if not matches:
@@ -571,8 +580,11 @@ class YaMake:
         pass
 
     def format(self, path: PurePath, content: str, stdin: bool) -> StylerOutput:
-        yamake = yalibrary.makelists.from_str(content)
-        return StylerOutput(yamake.dump())
+        try:
+            yamake = yalibrary.makelists.from_str(content, preserve_comment_positions=True)
+            return StylerOutput(yamake.dump())
+        except yalibrary.makelists.mk_common.MkLibException as error:
+            raise StylingError(f'Unable to format {path}: {error}') from error
 
 
 @_register

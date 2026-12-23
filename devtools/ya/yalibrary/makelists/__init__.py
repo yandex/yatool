@@ -14,11 +14,12 @@ logger = logging.getLogger(__name__)
 MAKELIST_NAME = 'ya.make'
 
 
-def from_file(path, keep_on=False):
+def from_file(path, keep_on=False, preserve_comment_positions=False):
+    # type: (str, bool, bool) -> macro_definitions.MakeList
     try:
-        builder = mk_builder.Builder()
+        builder = mk_builder.Builder(preserve_comment_positions=preserve_comment_positions)
         parser = mk_parser.Parser(builder)
-        parser.parse_file(path)
+        parser.parse_file(path, preserve_newlines=preserve_comment_positions)
     except mk_common.MkLibException:
         logger.error('Fail build tree from makefile - {}'.format(path))
         if keep_on:
@@ -30,9 +31,10 @@ def from_file(path, keep_on=False):
     return builder.root
 
 
-def from_str(raw_data, keep_on=False):
+def from_str(raw_data, keep_on=False, preserve_comment_positions=False):
+    # type: (str, bool, bool) -> macro_definitions.MakeList
     try:
-        builder = mk_builder.Builder()
+        builder = mk_builder.Builder(preserve_comment_positions=preserve_comment_positions)
         parser = mk_parser.Parser(builder)
         parser.parse(raw_data)
     except mk_common.MkLibException:

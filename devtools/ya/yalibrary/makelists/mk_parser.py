@@ -1,5 +1,6 @@
 from . import mk_common
 import logging
+import sys
 
 logger = logging.getLogger(__name__)
 
@@ -11,6 +12,7 @@ STATE_COMMENT = 40
 STATE_WH = 60
 STATE_VALUE_STRING = 70
 STATE_NEXT_CHAR = 80
+STATE_VALUE_VARIABLE = 90
 
 
 class ParserException(mk_common.MkLibException):
@@ -21,9 +23,9 @@ class Parser(object):
     def __init__(self, builder):
         self.builder = builder
 
-    def parse_file(self, path):
+    def parse_file(self, path, preserve_newlines=False):
         try:
-            self.parse(read(path))
+            self.parse(read(path, preserve_newlines=preserve_newlines))
         except Exception:
             logger.error('Unable to parse file %s', path)
             raise
@@ -37,9 +39,14 @@ class Parser(object):
         i = 0
         while i < len(raw_data):
             c = raw_data[i]
-            if c in ['\r', '\t']:
-                i += 1
-                continue
+            if state not in (STATE_VALUE_STRING, STATE_NEXT_CHAR):
+                if c == '\r' and state == STATE_COMMENT:
+                    i += 1
+                    continue
+                # Match makefile_lang.rl6's ASCII space class without changing
+                # literal/escaped characters or whitespace inside comments.
+                if c in ('\t', '\v', '\f', '\r') and state != STATE_COMMENT:
+                    c = ' '
 
             while True:
                 if state == STATE_MACRO_START:
@@ -106,7 +113,8 @@ class Parser(object):
                 elif state == STATE_VAL:
                     if c in [' ', '#', '\n', ')']:
                         state = STATE_VALUE
-                    elif c in ['\'', '"']:
+                    elif c in ['\'', '"'] and not string:
+                        # ymake only opens a quoted literal at an argument boundary.
                         state = STATE_VALUE_STRING
                         bracer = c
                         string += c
@@ -116,9 +124,24 @@ class Parser(object):
                         state = STATE_NEXT_CHAR
                         string += c
                         break
+                    elif c == '(' and string == '$':
+                        state = STATE_VALUE_VARIABLE
+                        string += c
+                        break
                     else:
                         string += c
                         break
+                elif state == STATE_VALUE_VARIABLE:
+                    # Native makefile atoms may start with $(name); its closing
+                    # parenthesis belongs to the argument, not the macro.
+                    if c == ')':
+                        if string == '$(':
+                            raise ParserException('Empty parenthesized variable')
+                        state = STATE_VAL
+                    elif c in (' ', '\n', '(', '#', '\\'):
+                        raise ParserException('Invalid character in parenthesized variable')
+                    string += c
+                    break
                 elif state == STATE_COMMENT:
                     if c == '\n':
                         state = state_stack.pop()
@@ -132,8 +155,11 @@ class Parser(object):
                         break
                 elif state == STATE_VALUE_STRING:
                     if c == bracer:
-                        state = STATE_VAL
                         string += c
+                        self.builder.on_value(string)
+                        string = ''
+                        bracer = ''
+                        state = STATE_VALUE
                         break
                     if c == '\\':
                         state_stack.append(state)
@@ -148,11 +174,24 @@ class Parser(object):
                     state = state_stack.pop()
                     break
             i += 1
+        if state == STATE_COMMENT:
+            state = state_stack.pop()
+            if state == STATE_VALUE:
+                self.builder.on_value_comment(comment)
+            else:
+                self.builder.on_comment(comment)
+        final_state = state_stack[-1] if state == STATE_WH else state
+        if final_state not in (STATE_MACRO_START, STATE_MACRO_END) or string:
+            raise ParserException('Unterminated macro or string at end of input')
         self.builder.on_global_end()
 
 
-def read(path):
-    with open(path, 'r') as f:
-        lines = f.read()
+def read(path, preserve_newlines=False):
+    # The lexer handles line endings outside literals. Translating them here
+    # would also change quoted arguments before the lexer can distinguish them.
+    if preserve_newlines and sys.version_info[0] >= 3:
+        with open(path, 'r', newline='') as f:
+            return f.read()
 
-    return lines
+    with open(path, 'rb' if preserve_newlines else 'r') as f:
+        return f.read()

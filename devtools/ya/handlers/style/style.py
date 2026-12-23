@@ -4,10 +4,10 @@ import concurrent.futures
 import itertools
 import logging
 import os
+import pathlib
 import sys
 import typing as tp
 from collections.abc import Callable, Generator
-from pathlib import Path
 
 import exts.os2
 import yalibrary.display
@@ -86,9 +86,9 @@ def _style(style_opts: StyleOptions, stylers: list[stlr.Styler], target: trgt.Ta
         for styler in stylers:
             content = styler.format(target_path, content, target.stdin).content
         print(content, end='')
-        return 0
+        return int(style_opts.check and content != orig_content)
 
-    target_path = tp.cast(Path, target_path)  # could be PurePath only when from stdin
+    target_path = tp.cast(pathlib.Path, target_path)  # could be pathlib.PurePath only when from stdin
     if style_opts.force or not (reason := rules.get_skip_reason(str(target_path), content)):
         message = ""
         for styler in stylers:
@@ -136,6 +136,25 @@ def _collect_target_stylers(
         yield target, target_stylers, disamb_errors
 
 
+def _collect_style_results(
+    style_opts: StyleOptions, futures: dict[concurrent.futures.Future[int], pathlib.PurePath]
+) -> int:
+    rc = 0
+    styling_failed = False
+    for future in concurrent.futures.as_completed(futures):
+        state_helper.check_cancel_state()
+        try:
+            rc = future.result() or rc
+        except (stlr.StylingError, OSError) as error:
+            # Report every failed file, while letting independent targets
+            # complete. A formatting error takes precedence over --check.
+            logger.error('%s: %s', futures[future], error)
+            styling_failed = True
+    if styling_failed:
+        return 1
+    return 3 if rc and style_opts.check else 0
+
+
 def run_style(args) -> int:
     _setup_logging(
         quiet=args.quiet,
@@ -143,7 +162,7 @@ def run_style(args) -> int:
     )
 
     mine_opts = trgt.MineOptions(
-        targets=tuple(Path(t) for t in args.targets),
+        targets=tuple(pathlib.Path(t) for t in args.targets),
         file_types=tuple(stlr.StylerKind(t) for t in args.file_types),
         stdin_filename=args.stdin_filename,
         enable_implicit_taxi_formatters=args.internal_enable_implicit_taxi_formatters,
@@ -168,27 +187,20 @@ def run_style(args) -> int:
     )
     styler_opts = stlr.StylerOptions(py2=args.py2)
 
-    rc = 0
     disamb_errors: list[str] = []
-    validation_configs: set[tuple[cfg.MaybeConfig, cfg.Config, Path]] = set()
+    validation_configs: set[tuple[cfg.MaybeConfig, cfg.Config, pathlib.Path]] = set()
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.build_threads) as executor:
-        style_futures: list[concurrent.futures.Future[int]] = []
+        style_futures: dict[concurrent.futures.Future[int], pathlib.PurePath] = {}
         for target, styler_classes, errors in _collect_target_stylers(mine_opts, disambiguation_opts):
             disamb_errors.extend(errors)
             stylers = [stlr.init_styler_cached(cls, styler_opts) for cls in styler_classes]
-            style_futures.append(executor.submit(_style, style_opts, stylers, target))
+            style_futures[executor.submit(_style, style_opts, stylers, target)] = target.path
             if args.validate:
                 for styler in filter(stlr.is_configurable, stylers):
                     if configs := vldt.get_validation_configs(styler, target):
                         validation_configs.add(configs)
 
-        for style_future in concurrent.futures.as_completed(style_futures):
-            state_helper.check_cancel_state()
-            try:
-                rc = style_future.result() or rc
-            except stlr.StylingError as e:
-                logger.exception(e)
-                return 1
+        rc = _collect_style_results(style_opts, style_futures)
 
     for configs in validation_configs:
         state_helper.check_cancel_state()
@@ -202,4 +214,4 @@ def run_style(args) -> int:
             f"{'\n'.join(disamb_errors)}"
         )
 
-    return 3 if rc and style_opts.check else 0
+    return rc

@@ -46,12 +46,18 @@ class CommentsHandler(object):
         self.comment = comment + '\n'
 
     def set_element(self, element):
+        # Values can themselves be called IF, END or ENDIF. Only macro
+        # nodes introduce or close scopes; the root remains a sentinel for
+        # fragments whose enclosing blocks are supplied by INCLUDE.
+        if element.node_type != macro_definitions.TYPE_MACRO:
+            self.element = element
+            return
         if element.name in ['ELSE', 'ELSEIF'] and self.parents[-1].name in ['IF', 'ELSE', 'ELSEIF']:
             self.parents[-1] = element
 
         if element.name in mk_common.PROJECT_MACROS or element.name in ['IF']:
             self.parents.append(element)
-        elif element.name in ['END', 'ENDIF']:
+        elif element.name in ['END', 'ENDIF'] and len(self.parents) > 1:
             self.parents.pop()
 
         if element.name == 'IF':

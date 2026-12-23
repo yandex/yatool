@@ -1,3 +1,5 @@
+import typing as tp
+
 # change extremely carefully
 SAFE_JOIN_MACROS = {
     'CFLAGS',
@@ -85,8 +87,25 @@ PROJECT_MACROS = {
     'YQL_UDF',
 }
 
-V_END = 'ThisIsTheEnd'
+# A literal argument must never be confused with the end of a call.
+V_END = object()
 
 
 class MkLibException(Exception):
     pass
+
+
+def literal_argument(value):
+    # type: (str) -> tp.Optional[str]
+    # makefile_lang.rl6 strips outer quotes and backslashes in a quoted
+    # string. Mixed quoting and escaped quotes need the full build lexer.
+    if not value:
+        return None
+    if value[0] in ('"', "'"):
+        quote = value[0]
+        if len(value) < 2 or value[-1] != quote or quote in value[1:-1]:
+            return None
+        return value[1:-1].replace('\\', '')
+    if '"' in value or "'" in value or '\\' in value:
+        return None
+    return value
