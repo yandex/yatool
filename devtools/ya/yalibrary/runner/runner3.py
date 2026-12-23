@@ -883,8 +883,10 @@ class Node:
         return self.args.get('resources', [])
 
     @property
-    def tared_outputs(self) -> list[str] | None:
-        return self.args.get('tared_outputs', [])
+    def tared_outputs(self) -> list[str]:
+        import yalibrary.runner.tasks.result as result_task
+
+        return result_task.archives_to_extract(self.args)
 
     @property
     def dir_outputs(self) -> list[str] | None:

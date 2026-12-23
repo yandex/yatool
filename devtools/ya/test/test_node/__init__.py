@@ -1661,10 +1661,48 @@ def get_test_node_rel_output(node, field, skip_filenames=None):
     return files
 
 
-def intermediate_test_nodes(test_nodes):
-    # Intermediate test nodes shouldn't have tared_output - it will be provided by merger
-    for node in test_nodes:
-        node['tared_outputs'] = []
+def intermediate_test_nodes(test_nodes: list[dict], merger: dict, *, forward: bool) -> None:
+    """Clear extraction requests on intermediate nodes and keep forwarded archives for the cache.
+
+    With forwarding enabled, keep a directory and its archive paired only if both
+    paths pass through the merger unchanged. A results accumulator (TA) lists
+    archives from stable chunks in outputs. A retry merger (TR) takes them from
+    accumulators and lists them in tared_outputs for extraction.
+
+    Larry needs the producer's tared_outputs to publish the archive. The marker
+    tells runners to deliver it as a file if the producer itself is requested.
+    """
+    merger_is_accumulator = merger['kv']['p'] == 'TA'
+    if merger_is_accumulator:
+        merger_files = set(merger['outputs'])
+    else:
+        merger_files = set(merger['tared_outputs'])
+    merger_directories = set(merger['dir_outputs'])
+
+    for producer in test_nodes:
+        producer['tared_outputs'] = []
+        if not forward:
+            continue
+
+        if merger_is_accumulator:
+            can_forward = producer.get('stable_dir_outputs', False)
+        else:
+            can_forward = producer['kv']['p'] == 'TA'
+        if not can_forward:
+            continue
+
+        producer_files = set(producer['outputs'])
+        for directory in producer['dir_outputs']:
+            if directory not in merger_directories:
+                continue
+            if os.path.basename(directory) != devtools.ya.test.const.TESTING_OUT_DIR_NAME:
+                continue
+            archive = os.path.join(os.path.dirname(directory), devtools.ya.test.const.TESTING_OUT_TAR_NAME)
+            if archive in producer_files and archive in merger_files:
+                producer['tared_outputs'].append(archive)
+
+        if producer['tared_outputs']:
+            producer['kv'][devtools.ya.test.const.FORWARDED_TEST_ARCHIVES_KEY] = True
 
 
 def create_results_accumulator_node(test_nodes, suite, graph, retry, opts=None, backup=False):
@@ -1854,7 +1892,8 @@ def create_results_accumulator_node(test_nodes, suite, graph, retry, opts=None, 
     if node["cache"] and self_uid is not None:
         node["self_uid"] = self_uid
 
-    intermediate_test_nodes(test_nodes)
+    forward = retry is not None and not opts.merge_split_tests
+    intermediate_test_nodes(test_nodes=test_nodes, merger=node, forward=forward)
 
     if opts and getattr(opts, 'clang_coverage', False):
         node["timeout"] = 1500
@@ -1963,7 +2002,7 @@ def create_merge_test_runs_node(graph, test_nodes, suite, opts, backup, upload_t
     if node["cache"] and self_uid is not None:
         node["self_uid"] = self_uid
 
-    intermediate_test_nodes(test_nodes)
+    intermediate_test_nodes(test_nodes=test_nodes, merger=node, forward=not opts.merge_split_tests)
 
     graph.append_node(node, add_to_result=True)
     return node

@@ -6,6 +6,7 @@ import typing
 from collections.abc import Callable
 
 from devtools.ya.build.graph_description import GraphNodeUid
+import devtools.ya.test.const as test_consts
 from exts.fs import get_file_size
 import exts.fs
 from library.python.windows import on_win, RETRIABLE_FILE_ERRORS
@@ -39,6 +40,15 @@ TARED_KIND_STR_MAP = {
 
 def str_to_tared_kind(tared_kind_str):
     return TARED_KIND_STR_MAP.get(tared_kind_str, TARED_NONE)
+
+
+def archives_to_extract(node: dict) -> list[str]:
+    """Select archives for delivery without changing the graph used for cache publication."""
+    if node.get('node-type') == test_consts.NodeType.TEST and node.get('kv', {}).get(
+        test_consts.FORWARDED_TEST_ARCHIVES_KEY
+    ):
+        return []
+    return node.get('tared_outputs', [])
 
 
 def _untared_path(path):
@@ -356,8 +366,9 @@ class ResultNodeTask(object):
                     for directory in directories:
                         self._ok &= self._process_directory(directory, pat)
 
+                tared_outputs = self._node.tared_outputs
                 for o in files:
-                    if o not in self._node.tared_outputs:
+                    if o not in tared_outputs:
                         self._ok &= self._process_output(
                             o,
                             pat,

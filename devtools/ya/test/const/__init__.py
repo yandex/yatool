@@ -1,6 +1,9 @@
 from build.plugins.lib import test_const as _test_const
 from build.plugins.lib.test_const import *  # noqa: F401, F403
 
+# Compact node.kv key for archives marked only so the cache can store a forwarded directory.
+FORWARDED_TEST_ARCHIVES_KEY = 'fta'
+
 # Numeric suite metric: a positive value confirms failed preparation; 0 confirms completion.
 TEST_PREPARATION_FAILED = 'test_preparation_failed'
 
