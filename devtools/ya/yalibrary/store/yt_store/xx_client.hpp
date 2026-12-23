@@ -10,6 +10,7 @@
 
 #include <exception>
 #include <functional>
+#include <memory>
 
 namespace NYa {
     void AtExit();
@@ -38,10 +39,17 @@ namespace NYa {
     };
 
     using TMaxCacheSize = std::variant<size_t, double>;
+    // Immutable schema and replica coordinates only. No clients or credentials.
+    struct TYtReadConfiguration;
+    using TYtReadConfigurationPtr = std::shared_ptr<const TYtReadConfiguration>;
+
     struct TYtStoreOptions {
         TYtStoreOptions() = default;
 
         TYtConnectOptions ConnectOptions{};
+        // Optional for noncritical reads only. The caller must match the complete
+        // access profile. This store binds fresh clients with its own ConnectOptions.
+        TYtReadConfigurationPtr ReadConfiguration{};
         void* Owner{};
         bool ReadOnly{true};
         bool CheckSize{};
@@ -75,6 +83,9 @@ namespace NYa {
         bool Mute{};
     };
 
+    struct TYtStoreSchemaError: public TYtStoreError {
+    };
+
     struct TYtStoreInitTimeoutError : public TYtStoreError {
         TYtStoreInitTimeoutError()
             : TYtStoreError(true)
@@ -94,6 +105,7 @@ namespace NYa {
     };
 
     // Preserve the cache client's retry classification when errors cross the Python boundary.
+    bool IsYtStoreAuthenticationError(const std::exception& error) noexcept;
     bool IsTemporaryYtStoreError(const std::exception& error) noexcept;
 
     class TYtStore {
@@ -211,6 +223,11 @@ namespace NYa {
         };
 
     public:
+        // Blocking discovery. No graph reads. Throws the original native failure.
+        // InitTimeout bounds result validity (default 5 s). Cancellation stops
+        // subsequent reads and retries. An in-flight HTTP call drains before return.
+        static TYtReadConfigurationPtr DiscoverReadConfiguration(
+            const TString& proxy, const TString& dataDir, const TYtStoreOptions& options);
         TYtStore(const TString& proxy, const TString& dataDir, const TYtStoreOptions& options);
         ~TYtStore();
 

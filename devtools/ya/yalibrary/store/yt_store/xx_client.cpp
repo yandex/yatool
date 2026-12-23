@@ -48,6 +48,7 @@
 
 #include <utility>
 #include <cerrno>
+#include <chrono>
 
 using namespace NYT;
 
@@ -782,6 +783,32 @@ namespace NYa {
         return dynamic_cast<const TYtStoreInitTimeoutError*>(&error) || dynamic_cast<const TYtStorePrepareTimeoutError*>(&error);
     }
 
+    bool IsYtStoreAuthenticationError(const std::exception& error) noexcept {
+        const auto* cause = dynamic_cast<const yexception*>(&error);
+        return cause && IsYtAuthError(*cause);
+    }
+
+    struct TTableConfiguration {
+        bool Replicated{};
+        TVector<TString> MetadataColumns{};
+        TVector<TString> MetadataKeyColumns{};
+        unsigned Version{};
+        NYT::EAtomicity Atomicity{NYT::EAtomicity::Full};
+        bool RequireSyncReplica{};
+    };
+
+    struct TYtReadConfiguration: TTableConfiguration {
+        struct TLocation {
+            TString Proxy;
+            NYT::TYPath DataDir;
+            bool Sync;
+            TDuration Lag;
+        };
+        TString Proxy;
+        NYT::TYPath DataDir;
+        TVector<TLocation> Replicas;
+    };
+
     class TYtStore::TImpl {
     public:
         TImpl(const TString& proxy, const TString& dataDir, const TYtStoreOptions& options)
@@ -804,6 +831,11 @@ namespace NYa {
             , GSID_{options.GSID}
             , CleanupPutArchive_{options.CleanupPutArchive}
         {
+            if (options.ReadConfiguration) {
+                ValidateReadPolicy(options);
+                Y_ENSURE(options.ReadConfiguration->Proxy == proxy && options.ReadConfiguration->DataDir == dataDir,
+                         "YT configuration belongs to a different cache");
+            }
             ThreadPool_.Start();
             ThreadPool_.SetMaxIdleTime(TDuration::Seconds(2));
 
@@ -849,9 +881,9 @@ namespace NYa {
 
             auto promise = InitializeControl_.Init(initTimeout);
             try {
-                ThreadPool_.SafeAddFunc([this, promise=std::move(promise), proxy, dataDir]() mutable {
+                ThreadPool_.SafeAddFunc([this, promise = std::move(promise), proxy, dataDir, snapshot = options.ReadConfiguration]() mutable {
                     TThread::SetCurrentThreadName("YtStore::Initialize");
-                    Initialize(std::move(promise), proxy, dataDir);
+                    Initialize(std::move(promise), proxy, dataDir, std::move(snapshot));
                 });
                 if (CritLevel_ != ECritLevel::NONE) {
                     // Wait for the initialization to complete
@@ -863,6 +895,32 @@ namespace NYa {
                 TearDown();
                 throw;
             }
+        }
+
+        static void ValidateReadPolicy(const TYtStoreOptions& options) {
+            Y_ENSURE(options.ReadOnly && !options.CriticalRead && options.CritLevel == ECritLevel::NONE,
+                     "Reusable YT configuration requires noncritical read-only access");
+        }
+
+        static TYtReadConfigurationPtr Discover(const TString& proxy, const TString& dataDir, const TYtStoreOptions& options) {
+            ValidateReadPolicy(options);
+            using TClock = std::chrono::steady_clock;
+            const auto start = TClock::now();
+            const auto timeout = options.InitTimeout ? options.InitTimeout : DEFAULT_INTERACTIVE_INIT_TIMEOUT;
+            const auto limit = std::chrono::duration_cast<std::chrono::microseconds>(TClock::time_point::max() - start);
+            const auto expiry = timeout.MicroSeconds() >= static_cast<ui64>(limit.count())
+                                    ? TClock::time_point::max()
+                                    : start + std::chrono::microseconds(timeout.MicroSeconds());
+            auto checkBudget = [&] {
+                options.Cancellation.ThrowIfCancellationRequested();
+                if (TClock::now() >= expiry) {
+                    ythrow TYtStoreInitTimeoutError() << "YT configuration discovery timed out";
+                }
+            };
+            checkBudget();
+            auto client = ConnectForRead(proxy, options.ConnectOptions);
+            TYtErrorRetrier retry(options.Cancellation, NThreading::TCancellationToken::Default(), options.RetryTimeLimit);
+            return ReadConfiguration(proxy, dataDir, client, retry, true, checkBudget);
         }
 
         ~TImpl() {
@@ -1922,15 +1980,13 @@ namespace NYa {
             }
         };
 
-        struct TConfigureResult : public TThrRefBase {
+        struct TConfigureResult: public TThrRefBase, TTableConfiguration {
+            explicit TConfigureResult(const TTableConfiguration& table)
+                : TTableConfiguration(table)
+            {
+            }
             TMainCluster MainCluster{};
             TVector<TReplica> Replicas{};
-            bool Replicated{};
-            TVector<TString> MetadataColumns{};
-            TVector<TString> MetadataKeyColumns{};
-            unsigned Version{};
-            NYT::EAtomicity Atomicity{NYT::EAtomicity::Full};
-            bool RequireSyncReplica{};
         };
         using TConfigureResultPtr = ::TIntrusivePtr<TConfigureResult>;
 
@@ -2455,13 +2511,17 @@ namespace NYa {
             if (defaultRetryPolicy) {
                 return ConnectToCluster(proxy, ConnectOptions_);
             }
+            return ConnectForRead(proxy, ConnectOptions_);
+        }
+
+        static NYT::IClientPtr ConnectForRead(const TString& proxy, const TYtConnectOptions& connection) {
             auto options = TCreateClientOptions();
             NYT::TConfigPtr cfg = MakeIntrusive<NYT::TConfig>();
             cfg->ConnectTimeout = TDuration::Seconds(5);
             cfg->SocketTimeout = TDuration::Seconds(5);
             cfg->RetryCount = 1;
             options.Config(cfg);
-            return ConnectToCluster(proxy, ConnectOptions_, std::move(options));
+            return ConnectToCluster(proxy, connection, std::move(options));
         }
 
         static inline NYT::IClientPtr ConnectToCluster(const TString& proxy, const TYtConnectOptions& connectOptions, NYT::TCreateClientOptions options = {}) {
@@ -2570,18 +2630,19 @@ namespace NYa {
             return errPtr;
         }
 
-        TConfigureResultPtr Configure(const TString& proxy, const TYPath& dataDir) {
-            TConfigureResultPtr config = MakeIntrusive<TConfigureResult>();
-
-            config->MainCluster.Proxy = proxy;
-            config->MainCluster.DataDir = dataDir;
-            config->MainCluster.Client = ConnectToCluster(proxy);
-
-            NYT::TNode metadataAttrs = RetrierPtr_->Do([&]() {
+        static TYtReadConfigurationPtr ReadConfiguration(
+            const TString& proxy, const TYPath& dataDir, const IClientPtr& client,
+            TYtErrorRetrier& retry, bool readOnly, const std::function<void()>& checkBudget)
+        {
+            auto config = std::make_shared<TYtReadConfiguration>();
+            config->Proxy = proxy;
+            config->DataDir = dataDir;
+            NYT::TNode metadataAttrs = retry.Do([&]() {
+                checkBudget();
                 auto getOpts = NYT::TGetOptions()
                     .AttributeFilter(TAttributeFilter().Attributes({"type", "schema", "atomicity", "replicas"}))
                     .ReadFrom(EMasterReadKind::Cache);
-                return config->MainCluster.Client->Get(NYT::JoinYPaths(config->MainCluster.DataDir, METADATA_TABLE, "@"), getOpts);
+                return client->Get(NYT::JoinYPaths(dataDir, METADATA_TABLE, "@"), getOpts);
             });
             auto metadataSchema = metadataAttrs.At("schema");
             config->Atomicity = metadataAttrs.At("atomicity") == "none" ? NYT::EAtomicity::None : NYT::EAtomicity::Full;
@@ -2599,7 +2660,7 @@ namespace NYa {
             } else if (Count(config->MetadataColumns, "access_time")) {
                 config->Version = 2;
             } else {
-                ythrow TYtStoreError() << "Unsupported metadata table schema";
+                ythrow TYtStoreSchemaError() << "Unsupported metadata table schema";
             }
             DEBUG_LOG << "Cache version = " << config->Version;
 
@@ -2607,10 +2668,11 @@ namespace NYa {
                 config->Replicated = true;
 
                 // Read data table replicas
-                NYT::TNode dataRawReplicas = RetrierPtr_->Do([&]() {
+                NYT::TNode dataRawReplicas = retry.Do([&]() {
+                    checkBudget();
                     auto getOpts = NYT::TGetOptions()
                         .ReadFrom(EMasterReadKind::Cache);
-                    return config->MainCluster.Client->Get(NYT::JoinYPaths(config->MainCluster.DataDir, DATA_TABLE, "@replicas"), getOpts);
+                    return client->Get(NYT::JoinYPaths(dataDir, DATA_TABLE, "@replicas"), getOpts);
                 });
                 THashMap<std::pair<TString, NYT::TYPath>, TRawReplicaInfo> dataReplicas;
                 for (const TRawReplicaInfo& replicaInfo : ParseReplicasAttr(dataRawReplicas)) {
@@ -2622,7 +2684,7 @@ namespace NYa {
                     if (!dataReplicaInfoPtr) {
                         TString error = "Inconsistent cache configuration: data table replica not found for "
                             + metadataReplicaInfo.ClusterName + ":" + metadataReplicaInfo.GetDataDir();
-                        if (ReadOnly_) {
+                        if (readOnly) {
                             WARNING_LOG << error;
                             continue;
                         } else {
@@ -2631,7 +2693,7 @@ namespace NYa {
                     }
 
                     // In the readonly mode we use the lag to get best replica so sync/async mode is not so important as for writers
-                    if (!ReadOnly_ && metadataReplicaInfo.Sync() != dataReplicaInfoPtr->Sync()) {
+                    if (!readOnly && metadataReplicaInfo.Sync() != dataReplicaInfoPtr->Sync()) {
                         ythrow TYtStoreError::Muted() << "Inconsistent cache configuration: metadata and data tables have a different replication mode for "
                             << metadataReplicaInfo.ClusterName << ":" << metadataReplicaInfo.GetDataDir();
                     }
@@ -2655,7 +2717,6 @@ namespace NYa {
                         config->Replicas.push_back({
                             .Proxy = metadataReplicaInfo.ClusterName,
                             .DataDir = metadataReplicaInfo.GetDataDir(),
-                            .Client = ConnectToCluster(metadataReplicaInfo.ClusterName),
                             .Sync = metadataReplicaInfo.Sync(),
                             .Lag = lag
                         });
@@ -2664,6 +2725,28 @@ namespace NYa {
                 if (config->Replicas.empty()) {
                     ythrow TYtStoreError::Muted() << "No enabled replica is found";
                 }
+            }
+            checkBudget();
+            return config;
+        }
+
+        TConfigureResultPtr Configure(const TString& proxy, const TYPath& dataDir, TYtReadConfigurationPtr snapshot) {
+            auto client = ConnectToCluster(proxy);
+            if (!snapshot) {
+                snapshot = ReadConfiguration(proxy, dataDir, client, *RetrierPtr_, ReadOnly_, [] {});
+            }
+            auto config = MakeIntrusive<TConfigureResult>(*snapshot);
+            config->MainCluster = {proxy, dataDir, std::move(client)};
+            for (const auto& location : snapshot->Replicas) {
+                config->Replicas.push_back({
+                    .Proxy = location.Proxy,
+                    .DataDir = location.DataDir,
+                    .Client = ConnectToCluster(location.Proxy),
+                    .Sync = location.Sync,
+                    .Lag = location.Lag,
+                });
+            }
+            if (config->Replicated) {
                 ShuffleRange(config->Replicas);
             }
             return config;
@@ -2709,13 +2792,13 @@ namespace NYa {
             }
         }
 
-        void Initialize(NThreading::TPromise<TConfigureResultPtr>&& promise, const TString& proxy, const TYPath& dataDir) {
+        void Initialize(NThreading::TPromise<TConfigureResultPtr>&& promise, const TString& proxy, const TYPath& dataDir, TYtReadConfigurationPtr snapshot) {
             StartStage("init-yt-store");
             Y_DEFER {
                 StopStage("init-yt-store");
             };
             try {
-                TConfigureResultPtr config = Configure(proxy, dataDir);
+                TConfigureResultPtr config = Configure(proxy, dataDir, std::move(snapshot));
                 Check(config);
                 promise.SetValue(config);
             } catch (...) {
@@ -3374,6 +3457,12 @@ namespace NYa {
         TMetricsManager Metrics_;
         TMemorySemaphore MemSem_{DEFAULT_MAX_MEMORY_USAGE};
     };
+
+    TYtReadConfigurationPtr TYtStore::DiscoverReadConfiguration(
+        const TString& proxy, const TString& dataDir, const TYtStoreOptions& options)
+    {
+        return TImpl::Discover(proxy, dataDir, options);
+    }
 
     TYtStore::TYtStore(const TString& proxy, const TString& dataDir, const TYtStoreOptions& options) {
         Impl_ = std::make_unique<TImpl>(proxy, dataDir, options);
