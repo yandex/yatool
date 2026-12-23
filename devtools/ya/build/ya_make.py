@@ -2681,6 +2681,9 @@ class YaMake:
                             build_threads=self.ctx.threads,
                             build_cache_policy='ignore' if self.opts.clear_build else 'use',
                             test_threads=getattr(self.opts, 'test_threads', 0),
+                            link_threads=(
+                                self.opts.link_threads if getattr(self.opts, 'link_threads_explicit', False) else None
+                            ),
                             diagnostics=diagnostics,
                             view_options={
                                 'style': getattr(self.opts, 'output_style', None),

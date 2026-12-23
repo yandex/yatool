@@ -170,6 +170,7 @@ class BuildThreadsOptions(Options):
         # SetValueHook tracks explicit flag, environment and config assignments.
         self._link_threads_counter = 0
         self.link_threads_explicit = False
+        self.link_threads_value_valid = True
 
     @staticmethod
     def consumer():
@@ -191,8 +192,9 @@ class BuildThreadsOptions(Options):
                 ['--link-threads'],
                 help=(
                     'Maximum number of concurrent link tasks. '
-                    'Use a lower value when OOM occurs during linking; '
-                    'it does not reduce concurrency in other build stages. Unsupported with Larry'
+                    'Use a lower value when OOM occurs during linking. '
+                    'The classic executor limits link tasks independently. Larry reserves a share of the '
+                    'service RAM budget for explicitly set limits (zero selects one)'
                 ),
                 hook=SetValueHook('link_threads', int),
                 group=OPERATIONAL_CONTROL_GROUP,
@@ -221,6 +223,7 @@ class BuildThreadsOptions(Options):
     def postprocess(self):
         # Public metadata survives Options -> Params for the late warming selector.
         self.link_threads_explicit = self._link_threads_counter > 0
+        self.link_threads_value_valid = type(self.link_threads) is int and 0 <= self.link_threads <= 4294967295
         if self.lld_threads is not None and (type(self.lld_threads) is not int or self.lld_threads <= 0):
             raise ArgsValidatingException('--lld-threads requires a positive integer')
 

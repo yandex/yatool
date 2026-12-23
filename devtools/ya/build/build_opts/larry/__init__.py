@@ -229,11 +229,17 @@ def validate_local_runner(address, params):
         if any(getattr(params, f'_{name}_counter', 0) for name in yt_overrides):
             raise yarg.ArgsValidatingException('Per-build YT settings require a gRPC Larry address')
 
+    if getattr(params, 'link_threads_explicit', False):
+        link_threads = params.link_threads
+        if (
+            not getattr(params, 'link_threads_value_valid', True)
+            or type(link_threads) is not int
+            or not 0 <= link_threads <= 4294967295
+        ):
+            raise yarg.ArgsValidatingException('--link-threads requires a non-negative integer fitting uint32')
+
     unsupported = (
         ('--lld-threads', getattr(params, 'lld_threads', None) is not None),
-        # SetValueHook counts CLI, environment and config assignments, including
-        # explicit zero/default values; automatic LTO defaults are not requests.
-        ('--link-threads', getattr(params, 'link_threads_explicit', False)),
         ('--memory-limit', getattr(params, 'memory_limit', None) is not None),
     )
     for option, requested in unsupported:

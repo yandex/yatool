@@ -222,6 +222,9 @@ def _do_build(build_info, params, arcadia_root, app_ctx, parsed_package, formatt
     build_options.build_threads = params.build_threads
     build_options.link_threads = params.link_threads
     build_options.link_threads_explicit = params.link_threads_explicit
+    build_options.link_threads_value_valid = params.link_threads_value_valid
+    if build_options.lto or build_options.thinlto:
+        build_options.link_threads = build_options.link_threads or 1
     build_options.lld_threads = getattr(params, 'lld_threads', None)
     build_options.memory_limit = getattr(params, 'memory_limit', None)
     build_options.output_root = build_info["output_root"]
