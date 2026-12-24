@@ -737,6 +737,34 @@ class GoFmtTestSuite(PyLintTestSuite):
 class _OutputIndex(typing.Protocol):
     def get_uids_by_outputs(self, output: str) -> list[str]: ...
 
+    def get_projects_by_uids(self, uid: str) -> tuple[str, str, str, str | None, list[str] | None] | None: ...
+
+
+def _govet_report_uid(graph: _OutputIndex, report: str) -> str:
+    """Resolve the report in the variant that supplied the govet suite."""
+    producers = set(graph.get_uids_by_outputs(report))
+    if len(producers) == 1:
+        return next(iter(producers))
+
+    # A GO_DLL can pull in the PIC variant of the same Go library. Both
+    # produce the same report path, but the test DART comes from no_pic.
+    if len(producers) == 2:
+        first, second = producers
+        left = graph.get_projects_by_uids(first)
+        right = graph.get_projects_by_uids(second)
+        if left and right:
+            name, _, kind, tag, tags = left
+            other_name, _, other_kind, other_tag, other_tags = right
+            if kind == other_kind == 'lib' and name == other_name and tag == other_tag:
+                if other_tags == (tags or []) + ['pic']:
+                    return first
+                if tags == (other_tags or []) + ['pic']:
+                    return second
+
+    raise devtools.ya.test.error.SuiteDependencyError(
+        f"Expected one producer for govet report {report}, found {sorted(producers)}"
+    )
+
 
 class GoVetTestSuite(PyLintTestSuite):
     def get_suite_files(self) -> list[str]:
@@ -756,15 +784,12 @@ class GoVetTestSuite(PyLintTestSuite):
         return self._files + self.meta.custom_dependencies.split()
 
     def setup_dependencies(self, graph: _OutputIndex) -> None:
-        # Validate before platform graphs merge. At injection time an unresolved
-        # dependency would only trigger a warning and skip the check.
-        for report in self._files:
-            producers = set(graph.get_uids_by_outputs(report))
-            if len(producers) != 1:
-                raise devtools.ya.test.error.SuiteDependencyError(
-                    f"Expected one producer for govet report {report}, found {sorted(producers)}"
-                )
-        super().setup_dependencies(graph)
+        def resolve_output(path: str) -> list[str]:
+            if path in self._files:
+                return [_govet_report_uid(graph, path)]
+            return graph.get_uids_by_outputs(path)
+
+        self._fill_test_build_deps(graph, resolve_output)
         if errors := self.get_dependency_errors():
             raise devtools.ya.test.error.SuiteDependencyError(errors[0])
 

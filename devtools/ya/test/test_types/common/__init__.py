@@ -779,13 +779,19 @@ class AbstractTestSuite(facility.Suite):
         return self._dependency_errors
 
     def fill_test_build_deps(self, graph):
+        self._fill_test_build_deps(graph, graph.get_uids_by_outputs)
+
+    def _fill_test_build_deps(self, graph, get_output_uids):
+        # type: (...) -> None
+        # A suite can select a producer before platform graphs merge. Skipped
+        # suites still need the full output index when stripping merged roots.
         for suite_dep in self.get_test_dependencies():
             found = False
             for uid in graph.get_project_uids(suite_dep):
                 found = True
                 project, toolchain, _, _, tags = graph.get_projects_by_uids(uid)
                 self.add_build_dep(project, toolchain, uid, tags)
-            for uid in graph.get_uids_by_outputs(suite_dep):
+            for uid in get_output_uids(suite_dep):
                 found = True
                 module = graph.get_projects_by_uids(uid)
                 if module:
