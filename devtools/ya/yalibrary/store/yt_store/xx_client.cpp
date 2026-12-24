@@ -624,19 +624,40 @@ namespace NYa {
             return dynamic_cast<const NYT::TErrorResponse*>(&e);
         }
 
-        bool IsYtAuthError(const yexception& e) noexcept {
-            static constexpr int authErrorCodes[] = {
-                NYT::NClusterErrorCodes::NRpc::InvalidCredentials,
-                NYT::NClusterErrorCodes::NSecurityClient::AuthenticationError,
-                NYT::NClusterErrorCodes::NSecurityClient::AuthorizationError,
-            };
-
-            if (auto error = dynamic_cast<const NYT::TErrorResponse*>(&e)) {
-                for (auto code : authErrorCodes) {
-                    if (error->GetError().ContainsErrorCode(code)) {
+        bool HasYtAuthError(const NYT::TYtError& error) noexcept {
+            switch (error.GetCode()) {
+                case NYT::NClusterErrorCodes::NRpc::AuthenticationError:
+                case NYT::NClusterErrorCodes::NRpc::InvalidCsrfToken:
+                case NYT::NClusterErrorCodes::NRpc::InvalidCredentials:
+                case NYT::NClusterErrorCodes::NSecurityClient::AuthenticationError:
+                case NYT::NClusterErrorCodes::NSecurityClient::AuthorizationError:
+                case NYT::NClusterErrorCodes::NSecurityClient::UserBanned:
+                    return true;
+                case NYT::NClusterErrorCodes::Generic: {
+                    // YT HTTP proxy returns Generic (code=1) instead of an auth code for bans and role denials.
+                    const TStringBuf message = error.GetMessage();
+                    if (message.StartsWith("User \"") &&
+                        message.EndsWith("\"") &&
+                        (message.Contains("\" is banned on cluster \"") ||
+                         message.Contains("\" is not allowed to access proxy with role \"")))
+                    {
                         return true;
                     }
+                    // Errors nested under proxy-side user lookup are internal RPC/master failures, not caller auth rejections.
+                    if (message.StartsWith("Error getting user info for user \"") && message.EndsWith("\"")) {
+                        return false;
+                    }
+                    break;
                 }
+                default:
+                    break;
+            }
+            return AnyOf(error.InnerErrors(), HasYtAuthError);
+        }
+
+        bool IsYtAuthError(const yexception& e) noexcept {
+            if (const auto* error = dynamic_cast<const NYT::TErrorResponse*>(&e)) {
+                return HasYtAuthError(error->GetError());
             }
             return false;
         }
