@@ -23,7 +23,6 @@ TYPE_COMM_TRAILING = 303
 COLUMNAR_LIST_MACROS = {
     'ADDINCL',
     'CFLAGS',
-    'DATA',
     'DEPENDS',
     'FILES',
     'NO_CHECK_IMPORTS',
@@ -43,6 +42,15 @@ COLUMNAR_LIST_MACROS = {
     'RUN_LUA',
     'RUN_JAVA_PROGRAM',
     'LUA',
+}
+
+# These macros use columns even for a single positional item, e.g.
+# DATA_FILES(
+#     path/to/file
+# )
+ALWAYS_COLUMNAR_LIST_MACROS = {
+    'DATA',
+    'DATA_FILES',
 }
 
 ONE_LINE_MACROS = {
@@ -720,6 +728,7 @@ class Macro(Node):
         # arguments, while a quoted path with spaces is one argument.
         compact_list = (
             (positional_list or self.name in COLUMNAR_LIST_MACROS)
+            and self.name not in ALWAYS_COLUMNAR_LIST_MACROS
             and len(values) == 1
             and isinstance(values[0], Value)
             and values[0]._is_single_argument()
