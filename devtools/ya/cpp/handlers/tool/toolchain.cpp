@@ -98,7 +98,8 @@ namespace NYa::NTool {
         // They are actually one-time ya-bin parameters rather than inheritable environment
         // for all descendant processes.
         auto filter = [](const TString& key, const TString&) {
-            return !(key == "RESPAWNS_PARAM" or key == "YA_PYVER_SET_FORCED" or key == "YA_PYVER_REQUIRE");
+            return !(key == "RESPAWNS_PARAM" or key == "YA_PYVER_SET_FORCED" or key == "YA_PYVER_REQUIRE" or
+                     key == "YA_LAUNCH_SOURCE");
         };
         THashMap<TString, TString> env = Environ(filter);
 

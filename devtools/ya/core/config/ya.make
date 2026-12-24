@@ -14,6 +14,10 @@ PEERDIR(
 )
 
 IF (PYTHON3)
+    PY_SRCS(
+        launch.py
+    )
+
     PEERDIR(
         devtools/ya/core/user
     )

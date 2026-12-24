@@ -14,6 +14,7 @@ import app_config
 import devtools.ya.core.common_opts as common_opts
 import devtools.ya.core.error as core_error
 import devtools.ya.core.config
+from devtools.ya.core.config import launch
 import devtools.ya.core.gsid
 import devtools.ya.core.sig_handler
 import devtools.ya.core.stage_tracer as stage_tracer
@@ -86,6 +87,8 @@ def execute_early(action):
         modules_initialization_early_stage = stager.start("modules-initialization-early")
         ctx = devtools.ya.yalibrary.app_ctx.get_app_ctx()
 
+        if launch.SOURCE_ENV in os.environ:
+            launch.source()
         fill_tracer_with_environ_stages()
 
         modules = []

@@ -9,16 +9,20 @@ import uuid
 from devtools.ya.core import config
 from devtools.ya.core import gsid
 from devtools.ya.core import sec
+from devtools.ya.core.config import launch
 from exts import flatten
 from library.python import func
 from library.python import strings
 
 logger = logging.getLogger(__name__)
 
+_YATOOL = 'yatool'
+_YATOOL_DEV = 'yatool-dev'
+
 
 @func.lazy
 def default_namespace():
-    return 'yatool' + ('-dev' if config.is_developer_ya_version() else '')
+    return _YATOOL_DEV if config.is_developer_ya_version() else _YATOOL
 
 
 @func.lazy
@@ -74,7 +78,7 @@ def sanitize_value(value, suppressions):
 def create_event(key, value, namespace=default_namespace()):
     # type: (str, object, str) -> dict
     """Create a canonical telemetry envelope from a sanitized value."""
-    return {
+    event = {
         '_id': uuid.uuid4().hex,
         'hostname': platform.node(),
         'user': getpass.getuser(),
@@ -85,3 +89,6 @@ def create_event(key, value, namespace=default_namespace()):
         'value': value,
         'timestamp': int(time.time()),
     }
+    if namespace in (_YATOOL, _YATOOL_DEV):
+        event['launch_source'] = launch.source().value
+    return event

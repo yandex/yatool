@@ -7,6 +7,7 @@ import exts.process
 
 import devtools.ya.core.config
 import devtools.ya.core.sec
+from devtools.ya.core.config import launch
 
 RESPAWNS_PARAM = 'YA_RESPAWNS'
 
@@ -67,6 +68,7 @@ def _src_root_respawn(from_arcadia_root, to_arcadia_root):
 
     cmd = [target] + ya_script_prefix + sys.argv[1:]
 
+    source_option = '-Xya_launch_source=' + launch.source().value
     env = _create_respawn_env(os.environ.copy(), _get_current_respawns() + new_respawns)
     env['YA_SOURCE_ROOT'] = to_arcadia_root
     env['Y_PYTHON_ENTRY_POINT'] = ':main'
@@ -74,7 +76,7 @@ def _src_root_respawn(from_arcadia_root, to_arcadia_root):
     # -E     : ignore PYTHON* environment variables (such as PYTHONPATH)
     # -s     : don't add user site directory to sys.path; also PYTHONNOUSERSITE
     # -S     : don't imply 'import site' on initialization
-    full_cmd = ["-E", "-s", "-S"] + cmd
+    full_cmd = ["-E", "-s", "-S", source_option] + cmd
     logger.debug(
         'Respawn %s %s (triggered by: %s)', py_path, ' '.join(devtools.ya.core.sec.argv(full_cmd)), new_respawns
     )

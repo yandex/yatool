@@ -24,6 +24,7 @@ from requests import exceptions as request_errors
 
 import devtools.libs.universal_fetcher.py as universal_fetcher
 from devtools.libs.yaplatform.python.platform_map import get_resource_dir_name
+from devtools.ya.core.config import launch
 from devtools.ya.yalibrary import process_identity
 from devtools.ya.yalibrary.singleton_lock.resource import ResourceLock
 from exts import http_client
@@ -735,6 +736,8 @@ def start_worker(
     """
     env = dict(os.environ)
     env.pop('YA_TIMEOUT', None)
+    if report:
+        env[launch.SOURCE_ENV] = f'{launch.source().value}:{sys.executable}'
     env['Y_PYTHON_ENTRY_POINT'] = 'yalibrary.fetcher.registry_install:bootstrap_main'
     env[_REQUEST_ENV] = json.dumps(
         dict(
