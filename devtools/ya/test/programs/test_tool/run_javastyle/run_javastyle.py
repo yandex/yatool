@@ -1,6 +1,7 @@
 import argparse
 import os
 import sys
+import subprocess
 import re
 import collections
 import logging
@@ -22,6 +23,10 @@ from devtools.ya.test.programs.test_tool.lib.migrations_config import load_yaml_
 TEST_TYPE = 'jstyle'
 
 logger = logging.getLogger(__name__)
+
+
+class JstyleServerPlacementError(Exception):
+    pass
 
 
 class JstyleServerStartupTimeout(Exception):
@@ -69,6 +74,7 @@ def wait_for_server_startup(proc, log, timeout):
 
     try:
         while time.time() < deadline:
+            code = proc.poll()
             block = stream.read(1024)
             if block:
                 data += block
@@ -76,38 +82,55 @@ def wait_for_server_startup(proc, log, timeout):
                     logger.debug("Startup duration: {:.3f}s".format(time.time() - start))
                     return
             else:
-                if proc.running:
+                if code is None:
                     time.sleep(0.02)
-                elif proc.returncode == file_locked_exit_code:
+                elif code == file_locked_exit_code:
                     logger.debug("Lock is acquired by another process")
                     return
+                elif code == 125 and data.strip() == 'YA_LARRY_DAEMON_CGROUP_FAILED':
+                    raise JstyleServerPlacementError('Cannot enter Larry daemon cgroup')
                 else:
-                    raise Exception(
-                        "jstyle server failed with {} exit code, see logs for more info".format(proc.returncode)
-                    )
+                    raise Exception("jstyle server failed with {} exit code, see logs for more info".format(code))
 
         raise JstyleServerStartupTimeout("Failed to start jstyle server in {} seconds".format(timeout))
 
     except Exception:
-        stream.close()
         proc.terminate()
         raise
+    finally:
+        stream.close()
 
 
-def execute(java_cmd, config_file, input_file, lock_file, logs_dir):
+def start_server(java_cmd, stdout_log, stderr_log, cgroup):
+    if cgroup is None:
+        return devtools.ya.test.system.process.execute(
+            java_cmd, check_exit_code=False, wait=False, stdout=stdout_log, stderr=stderr_log
+        ).process
+    if cgroup:
+        if not os.path.isabs(cgroup):
+            raise JstyleServerPlacementError(f'Larry daemon cgroup unavailable: {cgroup}')
+        # Only the shell moves before exec. A JVM exit code alone is not a placement failure.
+        enter = """
+            test -e "$1" && echo "$$" > "$1" || { echo YA_LARRY_DAEMON_CGROUP_FAILED; exit 125; }
+            shift
+            exec "$@"
+        """
+        java_cmd = ['/bin/sh', '-c', enter, 'jstyle-server', os.path.join(cgroup, 'cgroup.procs'), *java_cmd]
+    with open(stdout_log, 'w') as stdout, open(stderr_log, 'w') as stderr:
+        return subprocess.Popen(
+            java_cmd, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, start_new_session=True
+        )
+
+
+def execute(java_cmd, config_file, input_file, lock_file, logs_dir, daemon_cgroup=None):
     logger.debug("Using lock file: %s", lock_file)
     repeat = 0
-
-    def get_log(ext):
-        filename = os.path.join(logs_dir, 'jstyle_server.' + ext)
-        open(filename, 'a').close()
-        return filename
-
-    # Create logs before calling wait_for_server_startup() to avoid race
-    stdout_log = get_log('out')
-    stderr_log = get_log('err')
+    submitted = False
+    stdout_log = os.path.join(logs_dir, 'jstyle_server.out')
+    stderr_log = os.path.join(logs_dir, 'jstyle_server.err')
 
     while True:
+        request = None
         try:
             with open(lock_file) as f:
                 port = int(f.read())
@@ -149,14 +172,17 @@ def execute(java_cmd, config_file, input_file, lock_file, logs_dir):
             if repeat >= 10:
                 raise
             logger.debug("Can't connect to jstyle-server: %s", e)
-            proc = devtools.ya.test.system.process.execute(
-                java_cmd,
-                check_exit_code=False,
-                wait=False,
-                stdout=stdout_log,
-                stderr=stderr_log,
-            )
-            wait_for_server_startup(proc, stdout_log, 20)
+            # Keep transport retries, but never add a placement fallback after
+            # possible delivery. A refused connection to a stale port is safe.
+            if request is not None and not isinstance(getattr(e, 'reason', e), ConnectionRefusedError):
+                submitted = True
+            try:
+                proc = start_server(java_cmd, stdout_log, stderr_log, daemon_cgroup)
+                wait_for_server_startup(proc, stdout_log, 20)
+            except JstyleServerPlacementError as failure:
+                if submitted:
+                    raise RuntimeError(str(failure)) from failure
+                raise
 
 
 def get_lock_dir():
@@ -245,6 +271,7 @@ def run(
     tests = []
     skipped_files = set()
     use_jstyle_server = args.use_jstyle_server and bool(lock_dir)
+    daemon_cgroup = os.getenv('YA_LARRY_DAEMON_CGROUP') if use_jstyle_server and os.name == 'posix' else None
     while test_cases:
         logs_dir = args.out_path
         checkstyle_input = os.path.join(logs_dir, 'checkstyle.files.list')
@@ -266,8 +293,8 @@ def run(
             lock_file = os.path.join(lock_dir, get_lock_file(args.runner_lib_path))
             java_cmd = [args.java, '-cp', cp, 'ru.yandex.devtools.JStyleRunnerServer', '-f', lock_file]
             try:
-                res = execute(java_cmd, args.config_xml, checkstyle_input, lock_file, logs_dir)
-            except JstyleServerStartupTimeout as e:
+                res = execute(java_cmd, args.config_xml, checkstyle_input, lock_file, logs_dir, daemon_cgroup)
+            except (JstyleServerPlacementError, JstyleServerStartupTimeout) as e:
                 logger.warning("%s; falling back to standalone jstyle", e)
                 use_jstyle_server = False
         if not use_jstyle_server:
