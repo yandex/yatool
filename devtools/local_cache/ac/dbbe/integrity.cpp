@@ -208,10 +208,10 @@ namespace NACCache {
             return TDBBEReturn({r.CopyMode, r.Success});
         }
 
-        TDBBEReturn GetUid(const NACCache::TGetUid& uidInfo) {
+        TDBBEReturn GetUid(const NACCache::TGetUid& uidInfo, ERestoreMode mode) {
             SET_REQUEST();
 
-            auto r = DBHandler_.GetUid(uidInfo, *Cas_, UpdateTimes());
+            auto r = DBHandler_.GetUid(uidInfo, *Cas_, UpdateTimes(), mode);
             return TDBBEReturn({r.CopyMode, r.Success});
         }
 
@@ -648,8 +648,8 @@ namespace NACCache {
         return Ref_->PutUid(uidInfo, resolved);
     }
 
-    TDBBEReturn TIntegrityHandler::GetUid(const NACCache::TGetUid& uidInfo) {
-        return Ref_->GetUid(uidInfo);
+    TDBBEReturn TIntegrityHandler::GetUid(const NACCache::TGetUid& uidInfo, ERestoreMode mode) {
+        return Ref_->GetUid(uidInfo, mode);
     }
 
     TDBBEReturn TIntegrityHandler::RemoveUid(const NACCache::TRemoveUid& uidInfo) {

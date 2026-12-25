@@ -183,9 +183,7 @@ namespace NACCache {
                 PutFiles_.insert(fileHash);
             }
 
-            void AddGetFile(const TString& filePath) {
-                NewGetFiles_.insert(filePath);
-            }
+            void AddGetFile(const TString& filePath);
 
             void AddRemoveFile(const TString& fileHash, ECodec codec) {
                 RemoveFiles_.insert(fileHash);

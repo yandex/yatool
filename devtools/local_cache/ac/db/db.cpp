@@ -557,11 +557,14 @@ namespace NACCachePrivate {
         return result;
     }
 
-    TACStmts::TReturn TACStmts::TImpl::GetUid(const TGetUid& uid, NACCache::TCASManager& cas, i64 accessCnt) {
+    TACStmts::TReturn TACStmts::TImpl::GetUid(const TGetUid& uid, NACCache::TCASManager& cas, i64 accessCnt, ERestoreMode mode) {
         // Capture temp TString to pass as TStringBuf
         const auto& uidStr = uid.GetACHash().GetUid();
 
-        auto casGuard = cas.GetRollbackGuard(uidStr, false);
+        THolder<TRollbackHandler> casGuard;
+        if (mode == ERestoreMode::Staged || uid.GetOptimization() != Hardlink || IsSharedMode()) {
+            casGuard.Reset(new TRollbackHandler(cas.GetRollbackGuard(uidStr, false)));
+        }
 
         TVector<TBlobInfo> files;
 
@@ -576,6 +579,26 @@ namespace NACCachePrivate {
             /// TODO: Process uid.GetFilter().
             auto acRowid = GetColumnInt64(GetACRowid, 0, "Rowid");
             auto refCount = GetColumnInt64(GetACRowid, 2, "RequestCount");
+            bool direct = false;
+            if (!casGuard) {
+                // Decide under the same lock as GetBlob. Limit the synchronous path
+                // to two files (one output plus its digest is common). Compressed
+                // frames retain promotion. Larger entries still finish
+                // outside the transaction.
+                auto& shape = Get(GetRestoreShape);
+                shape.Bind("@AcsRef", acRowid);
+                direct = [&] {
+                    size_t count = 0;
+                    while (shape.Step()) {
+                        if (++count > 2 || !GetColumnText(GetRestoreShape, 0, "Codec").empty()
+                            || GetColumnInt64(GetRestoreShape, 1, "StoredKind") != OnFS) {
+                            return false;
+                        }
+                    }
+                    return count != 0;
+                }();
+                casGuard.Reset(new TRollbackHandler(cas.GetRollbackGuard(uidStr, direct)));
+            }
             Get(GetBlobRefs).Bind("@AcsRef", acRowid);
 
             // Rename is the most aggressive optimization.
@@ -587,7 +610,16 @@ namespace NACCachePrivate {
                 bi.MutableCASHash()->SetUid(TString(GetColumnText(GetBlobRefs, 0, "BlobUid")));
                 bi.SetPath(JoinFsPaths(uid.GetDestPath(), TString(GetColumnText(GetBlobRefs, 1, "RelativePath"))));
                 bi.SetOptimization(uid.GetOptimization());
-                auto status = cas.GetBlob(bi, &casGuard);
+                auto status = [&] {
+                    try {
+                        return cas.GetBlob(bi, casGuard.Get());
+                    } catch (const TSystemError& e) {
+                        if (!direct) {
+                            throw;
+                        }
+                        ythrow TRestoreError() << "failed to restore cached output " << bi.GetPath() << ": " << e.what();
+                    }
+                }();
                 copyMode = Meet(copyMode, status.CopyMode);
 
                 files.emplace_back(std::move(bi));
@@ -606,7 +638,7 @@ namespace NACCachePrivate {
 
         for (auto& bi : files) {
             try {
-                auto optim = cas.PostprocessBlobAfterGet(bi, casGuard);
+                auto optim = cas.PostprocessBlobAfterGet(bi, *casGuard);
                 output.CopyMode = Meet(optim, output.CopyMode);
             } catch (const TCorruptedBlobError&) {
                 throw;
@@ -618,7 +650,9 @@ namespace NACCachePrivate {
         LOGGER_CHECKED_GENERIC_LOG(cas.GetLog(), TRTYLogPreprocessor, TLOG_INFO, "INFO[ACST]") << "GU: uid=" << uidStr << Endl;
 
         // May throw exception
-        casGuard.Commit();
+        if (casGuard) {
+            casGuard->Commit();
+        }
         return output;
     }
 
@@ -753,8 +787,8 @@ namespace NACCachePrivate {
         return Ref_->PutUid(uid, cas, accessCnt, resolved);
     }
 
-    TACStmts::TReturn TACStmts::GetUid(const TGetUid& uid, TCASManager& cas, i64 accessCnt) {
-        return Ref_->GetUid(uid, cas, accessCnt);
+    TACStmts::TReturn TACStmts::GetUid(const TGetUid& uid, TCASManager& cas, i64 accessCnt, ERestoreMode mode) {
+        return Ref_->GetUid(uid, cas, accessCnt, mode);
     }
 
     TACStmts::TReturn TACStmts::RemoveUid(const NACCache::TRemoveUid& uid, NACCache::TCASManager& cas) {

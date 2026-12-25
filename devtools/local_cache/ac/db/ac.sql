@@ -41,6 +41,11 @@ UPDATE acs_gc SET last_access_time = @LastAccessTime, last_access = @LastAccess,
 
 -- BEGIN; GetUid
 -- NO_STMT: GetACRowid
+-- STMT: GetRestoreShape
+SELECT IFNULL(blobs.codec, '') AS Codec, blobs.stored_kind AS StoredKind
+FROM acs_blob INNER JOIN blobs ON acs_blob.blob_ref == blobs.ROWID
+WHERE acs_blob.acs_ref == @AcsRef LIMIT 3;
+
 -- STMT: GetBlobRefs
 SELECT buid AS BlobUid, relative_path AS RelativePath FROM acs_blob_plain WHERE acs_ref == @AcsRef;
 

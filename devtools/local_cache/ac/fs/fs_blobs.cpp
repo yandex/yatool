@@ -25,6 +25,21 @@
 #include <errno.h>
 
 namespace {
+    bool CanHardlinkForRestore(const TFsPath& source, i64 mode) {
+        // Never let platform hardlink semantics dereference a stored symlink.
+        if (NFsPrivate::IsLink(mode)) {
+            return false;
+        }
+#if defined(_win_)
+        // WinRemove clears READONLY before unlinking, affecting every hardlink.
+        // Check the actual source, whose attributes can differ from the DB mode.
+        return (TFileStat(source, true).Mode & 0200) != 0;
+#else
+        Y_UNUSED(source);
+        return true;
+#endif
+    }
+
     constexpr TStringBuf ZstdSuffix = ".zst";
     constexpr TStringBuf OrphanSuffix = ".orphan";
     constexpr TStringBuf PromoteSuffix = ".promote";
@@ -418,13 +433,20 @@ namespace NACCache {
         return std::make_tuple("", optim);
     }
 
+    void TFsBlobProcessor::TTransactionLog::AddGetFile(const TString& path) {
+        // Register only materialized files. Staging and failed exclusive links
+        // must never claim a pre-existing destination for rollback.
+        try {
+            NewGetFiles_.insert(path);
+        } catch (...) {
+            NFs::Remove(path);
+            throw;
+        }
+    }
+
     EOptim TFsBlobProcessor::Get(const TParams& params, TStringBuf content, i64 outStoreMode, i64 size) {
         if (GetIOMode(params) == NoIOOps) {
             return BlobInfo_.GetOptimization();
-        }
-
-        if (TransactionLog_) {
-            TransactionLog_->AddGetFile(BlobInfo_.GetPath());
         }
 
         if (params.Codec != CodecNone && GetIOMode(params) == FullIO) {
@@ -476,6 +498,7 @@ namespace NACCache {
 
         auto optimOut = GetInternal(params, BlobInfo_.GetOptimization(), source, BlobInfo_.GetPath(), content, outStoreMode);
         if (TransactionLog_) {
+            TransactionLog_->AddGetFile(BlobInfo_.GetPath());
             TransactionLog_->AddGetResult(GetUid(), optimOut);
         }
         return optimOut;
@@ -521,7 +544,10 @@ namespace NACCache {
             MakeTargetDir();
 
             auto sourcePath = TransactionLog_->GetStashedName(GetUid(), TTransactionLog::NewFile);
-            return GetInternal(TParams({params.Codec, OnFS}), BlobInfo_.GetOptimization(), sourcePath, BlobInfo_.GetPath(), "", GetInfo(InStore).Mode);
+            const auto mode = GetInfo(InStore).Mode;
+            const auto optim = GetInternal(TParams({params.Codec, OnFS}), BlobInfo_.GetOptimization(), sourcePath, BlobInfo_.GetPath(), "", mode);
+            TransactionLog_->AddGetFile(BlobInfo_.GetPath());
+            return optim;
         }
 
         return TransactionLog_->GetResult(GetUid());
@@ -565,9 +591,7 @@ namespace NACCache {
 
         try {
             if (optim == Hardlink) {
-                // A link target may happen to exist beside the CAS blob.
-                // Do not let platform hardlink semantics dereference it.
-                if (!NFsPrivate::IsLink(outStoreMode) && NFs::HardLink(source, target)) {
+                if (CanHardlinkForRestore(source, outStoreMode) && NFs::HardLink(source, target)) {
                     noRemove = true;
                     return optim;
                 }
@@ -617,6 +641,9 @@ namespace NACCache {
             ythrow TIoException() << "Cannot rename " << tmp << " to " << target;
         }
         renamed = true;
+        if (TransactionLog_) {
+            TransactionLog_->AddGetFile(target);
+        }
         if (Codec_) {
             ++Codec_->Decoded;
         }

@@ -7,6 +7,13 @@
 #include <condition_variable>
 
 namespace NACCache {
+    // A private workspace can receive up to two uncompressed files while
+    // the DB transaction still protects the blob from collection.
+    enum class ERestoreMode {
+        Staged,
+        PrivateWorkspace,
+    };
+
     /// disk_limit_kind: what disk_limit is compared with.
     enum class EDiskLimitKind {
         Fs,

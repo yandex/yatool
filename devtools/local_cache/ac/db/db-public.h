@@ -167,6 +167,7 @@ namespace NACCachePrivate {
             InsertIntoACBlobs,
             InsertIntoACGC,
             UpdateIntoACGC,
+            GetRestoreShape,
             GetBlobRefs,
             DeleteAcsBlob,
             DeleteDepsFrom,
@@ -206,7 +207,7 @@ namespace NACCachePrivate {
         /// Validation is done in caller:
         ///     - TGetUid's DestPath should be absolute and point to directory.
         ///     - TGetUid Optimization should NOT be Rename (at this moment).
-        TReturn GetUid(const NACCache::TGetUid&, NACCache::TCASManager& cas, i64 accessCnt);
+        TReturn GetUid(const NACCache::TGetUid&, NACCache::TCASManager& cas, i64 accessCnt, NACCache::ERestoreMode mode = NACCache::ERestoreMode::Staged);
 
         /// \param cas is wrapper for TCASStmts
         TReturn RemoveUid(const NACCache::TRemoveUid&, NACCache::TCASManager& cas);

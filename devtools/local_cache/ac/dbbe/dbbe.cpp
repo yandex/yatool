@@ -53,8 +53,8 @@ namespace NACCache {
         return Inserter_.PutUid(uidInfo, resolved);
     }
 
-    TDBBEReturn TACCacheDBBE::GetUid(const NACCache::TGetUid& uidInfo) {
-        return Inserter_.GetUid(uidInfo);
+    TDBBEReturn TACCacheDBBE::GetUid(const NACCache::TGetUid& uidInfo, ERestoreMode mode) {
+        return Inserter_.GetUid(uidInfo, mode);
     }
 
     TDBBEReturn TACCacheDBBE::RemoveUid(const NACCache::TRemoveUid& uidInfo) {

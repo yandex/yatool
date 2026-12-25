@@ -48,7 +48,7 @@ namespace NACCache {
         bool GetMasterMode() const noexcept;
 
         TDBBEReturn PutUid(const NACCache::TPutUid&, NACCache::TPutUid* resolved = nullptr);
-        TDBBEReturn GetUid(const NACCache::TGetUid&);
+        TDBBEReturn GetUid(const NACCache::TGetUid&, ERestoreMode mode = ERestoreMode::Staged);
         TDBBEReturn RemoveUid(const NACCache::TRemoveUid&);
         TDBBEReturn HasUid(const NACCache::THasUid&);
 
@@ -116,7 +116,7 @@ namespace NACCache {
         ~TACCacheDBBE();
 
         TDBBEReturn PutUid(const NACCache::TPutUid&, NACCache::TPutUid* resolved = nullptr);
-        TDBBEReturn GetUid(const NACCache::TGetUid&);
+        TDBBEReturn GetUid(const NACCache::TGetUid&, ERestoreMode mode = ERestoreMode::Staged);
         TDBBEReturn RemoveUid(const NACCache::TRemoveUid&);
         TDBBEReturn HasUid(const NACCache::THasUid&);
 
