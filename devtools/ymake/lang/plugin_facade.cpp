@@ -42,6 +42,15 @@ TMacroImpl* TMacroFacade::FindMacro(TStringBuf name) const {
     return it != Name2Macro_.end() ? it->second.get() : nullptr;
 }
 
+TVector<std::pair<TString, const TSignature*>> TMacroFacade::GetMacroSignatures() const {
+    TVector<std::pair<TString, const TSignature*>> signatures;
+    signatures.reserve(Name2Macro_.size());
+    for (const auto& [name, macro] : Name2Macro_) {
+        signatures.emplace_back(name, macro->Signature());
+    }
+    return signatures;
+}
+
 void TMacroFacade::RegisterMacro(TBuildConfiguration& conf, const TString& name, TSimpleSharedPtr<TMacroImpl> action) {
     Name2Macro_.try_emplace(name, action);
     const auto& def = action->Definition;

@@ -9,6 +9,7 @@
 #include <asio/use_future.hpp>
 
 #include <future>
+#include <algorithm>
 #include <devtools/ymake/diag/mod_stats_manager.h>
 #include <devtools/ymake/diag/progress_manager.h>
 #include <devtools/ymake/diag/stats.h>
@@ -369,6 +370,9 @@ NYMake::TConfigureResult NYMake::Configure(TConfigureRequest request, TPythonRun
         conf.AddOptions(opts);
         const NLastGetopt::TOptsParseResult parsed(
             &opts, commandLine.size(), const_cast<const char**>(commandLine.data()));
+        // This API must populate graph sinks; schema export returns without a graph.
+        Y_ENSURE(!conf.DumpMacroSchema,
+                 "--xmacro-schema is only supported by the standalone ymake command");
         if (request.Configurations[index].Mode == EConfigurationMode::Independent) {
             Y_ENSURE(conf.TransitionSource == ETransition::None,
                      "Independent configuration cannot declare a platform transition");

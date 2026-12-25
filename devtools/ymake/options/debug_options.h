@@ -91,6 +91,7 @@ struct TDebugOptions {
     bool DumpModulesInfo = false;
     bool DumpLicensesInfo = false;
     bool DumpLicensesMachineInfo = false;
+    bool DumpMacroSchema = false;
     bool DumpForcedDependencyManagements = false;
     bool DumpForcedDependencyManagementsAsJson = false;
     TString LicenseLinkType;

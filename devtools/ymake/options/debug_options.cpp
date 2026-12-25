@@ -248,6 +248,7 @@ void TDebugOptions::AddOptions(NLastGetopt::TOpts& opts) {
     opts.AddLongOption("xh", "dump information about modules").SetFlag(&DumpModulesInfo).NoArgument();
     opts.AddLongOption("xlic", "dump information about licenses").SetFlag(&DumpLicensesInfo).NoArgument();
     opts.AddLongOption("xlic-json", "dump information about licenses machine oriented JSON version").SetFlag(&DumpLicensesMachineInfo).NoArgument();
+    opts.AddLongOption("xmacro-schema", "dump macro signatures and module aliases as JSON").SetFlag(&DumpMacroSchema).NoArgument();
     opts.AddLongOption("xlic-link-type", "Assume linc type when dumping license property types").StoreResult(&LicenseLinkType);
     opts.AddLongOption("xlic-custom-tag", "dump licenses listed inthe var specified in a separate group").EmplaceTo(&LicenseTagVars);
     opts.AddLongOption("xrecursive", "match modules by prefix from find-path-to (only for all-relations)").SetFlag(&DumpRelationsByPrefix).NoArgument();

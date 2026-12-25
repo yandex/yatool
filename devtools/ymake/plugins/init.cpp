@@ -2,6 +2,8 @@
 #include "plugin_macro_impl.h"
 #include "ymake_module.h"
 
+#include <devtools/ymake/conf.h>
+#include <devtools/ymake/diag/reporter.h>
 #include <devtools/ymake/plugins/pybridge/raii.h>
 
 #include <util/folder/path.h>
@@ -47,7 +49,16 @@ void LoadPlugins(const TVector<TFsPath> &pluginsRoots, const TVector<TFsPath> &p
         TString modName = baseName.substr(0, baseName.size() - 3);
         NYMake::NPy::OwnedRef mod{PyImport_ImportModule(modName.data())};
         if (PyErr_Occurred()) {
-            PyErr_Print();
+            if (conf->DumpMacroSchema) {
+                // Avoid PyErr_Print's process-exit handling for SystemExit during import.
+                NYMake::NPy::OwnedRef error{PyErr_GetRaisedException()};
+                PyErr_DisplayException(error.get());
+                // A partial registry must fail export even if diagnostic groups are disabled.
+                *DiagnosticReporter()->ReportConfigureMessage(EConfMsgType::Error, "-WMisconfiguration")
+                    << "Cannot export macro schema: failed to load plugin " << file.GetPath() << Endl;
+            } else {
+                PyErr_Print();
+            }
             continue;
         }
     }

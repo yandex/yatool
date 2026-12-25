@@ -1,6 +1,7 @@
 #include "build_result.h"
 #include "builtin_macro_consts.h"
 #include "conf.h"
+#include "macro_schema.h"
 #include "dump_graph_info.h"
 #include "dependency_management.h"
 #include "diag_reporter.h"
@@ -740,6 +741,13 @@ asio::awaitable<TMaybe<EBuildResult>> ConfigureStage(THolder<TYMake>& yMake, TBu
 }
 
 TMaybe<EBuildResult> EarlyDumpStage(TBuildConfiguration& conf) {
+    if (conf.DumpMacroSchema) {
+        if (ConfMsgManager()->HasConfigurationErrors) {
+            return TMaybe<EBuildResult>(BR_CONFIGURE_FAILED);
+        }
+        DumpMacroSchema(conf);
+        return TMaybe<EBuildResult>(BR_OK);
+    }
     if (conf.DumpLicensesInfo || conf.DumpLicensesMachineInfo) {
         return TMaybe<EBuildResult>(DumpLicenseInfo(conf));
     }

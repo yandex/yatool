@@ -362,11 +362,24 @@ void TBuildConfiguration::PostProcess(const TVector<TString>& freeArgs) {
 
         // All cpp plugins should be registered in RegisterCppPlugins()
         NYMake::NPlugins::RegisterCppPlugins(*this);
+
+        // Export never reaches TYMake::InitPluginsAndParsers, which completes lazy
+        // loading during a build. Load Python here, after C++: registration is first-wins.
+        if (DumpMacroSchema && !PluginsInitilized) {
+            LoadPlugins();
+            PluginsInitilized = true;
+        }
     }
 
     CommandConf.SetValue("ARCADIA_BUILD_ROOT", BuildRoot.c_str());
 
     CompleteModules();
+    if (DumpMacroSchema) {
+        // Keep abstract module configurations that VerifyModuleConfs would discard.
+        // Finalize the native digest before skipping the remaining build-only inputs.
+        confData.Final(YmakeConfWoRulesMD5.RawData);
+        return;
+    }
     VerifyModuleConfs();
     confWoRulesData = confData;
 

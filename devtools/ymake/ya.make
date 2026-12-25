@@ -148,6 +148,7 @@ SRCS(
     autoincludes_conf.cpp
     list_modules.cpp
     macro_processor.cpp
+    macro_schema.cpp
     macro_string.cpp
     macro.cpp
     main.cpp

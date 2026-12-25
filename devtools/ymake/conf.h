@@ -86,6 +86,10 @@ public:
         return MacroFacade.FindMacro(name);
     }
 
+    TVector<std::pair<TString, const TSignature*>> GetPluginMacroSignatures() const {
+        return MacroFacade.GetMacroSignatures();
+    }
+
     void RegisterPluginMacro(const TString& name, TSimpleSharedPtr<TMacroImpl> action) {
         MacroFacade.RegisterMacro(*this, name, action);
     }

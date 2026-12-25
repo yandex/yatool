@@ -43,6 +43,7 @@ namespace NYMake {
     // Synchronous library boundary: owns and joins standalone-Asio workers.
     // The caller owns signals and process shutdown. All sinks must outlive
     // the call. Only one Configure operation may be active in a process.
+    // Macro schema export is not supported by this graph API.
     TConfigureResult Configure(TConfigureRequest request);
     // Runtime must outlive this call; all workers are joined before returning.
     TConfigureResult Configure(TConfigureRequest request, TPythonRuntime& pythonRuntime);

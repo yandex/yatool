@@ -102,6 +102,8 @@ private:
 
 public:
     TMacroImpl* FindMacro(TStringBuf name) const;
+    // A null signature denotes an opaque plugin, not a zero-argument macro.
+    TVector<std::pair<TString, const TSignature*>> GetMacroSignatures() const;
 
     void RegisterMacro(TBuildConfiguration& conf, const TString& name, TSimpleSharedPtr<TMacroImpl> action);
     void RegisterParser(TBuildConfiguration& conf, const TString& ext, TSimpleSharedPtr<TParser> parser);
