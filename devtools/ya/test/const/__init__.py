@@ -7,6 +7,8 @@ FORWARDED_TEST_ARCHIVES_KEY = 'fta'
 # Numeric suite metric: a positive value confirms failed preparation; 0 confirms completion.
 TEST_PREPARATION_FAILED = 'test_preparation_failed'
 
+TRUNCATED_MARKER = "\n[..truncated..]\n"
+
 # RESOURCES_LIBRARY targets: these add descriptors, not build-result nodes.
 TEST_RESOURCE_TARGETS = (
     'build/platform/test_tool',

@@ -206,12 +206,25 @@ def get_common_test_outputs(out_dir):
     }
 
 
-def get_sanitizer_first_error(filename):
+def get_sanitizer_first_error(filename, max_size=None):
     san_found = re.compile(r"(: ([A-Z][\w]+Sanitizer)|: runtime error:)")
     san_summary = re.compile(r"SUMMARY: ([A-Z][\w]+Sanitizer)")
     inframe = re.compile(r"^\s+\S")
 
     res = []
+    total_size = [0]
+
+    def append_line(val):
+        if max_size is not None and total_size[0] + len(val) > max_size:
+            remaining = max(0, max_size - total_size[0])
+            if remaining:
+                res.append(val[:remaining])
+            res.append(const.TRUNCATED_MARKER)
+            return False
+        res.append(val)
+        total_size[0] += len(val)
+        return True
+
     with io.open(filename, errors='ignore', encoding='utf-8') as afile:
         line = ''
         try:
@@ -219,18 +232,22 @@ def get_sanitizer_first_error(filename):
                 line = next(afile)
             # Save first error block
             while not inframe.search(line):
-                res.append(line)
+                if not append_line(line):
+                    return "".join(res)
                 line = next(afile)
             while inframe.search(line):
-                res.append(line)
+                if not append_line(line):
+                    return "".join(res)
                 line = next(afile)
 
             while not san_summary.search(line):
                 line = next(afile)
             # Save tail
-            res.append(line)
+            if not append_line(line):
+                return "".join(res)
             while True:
-                res.append(next(afile))
+                if not append_line(next(afile)):
+                    return "".join(res)
         except StopIteration:
             pass
 
@@ -398,6 +415,23 @@ def read_tail(filename, size):
         flen = afile.tell()
         afile.seek(flen - min(flen, size), os.SEEK_SET)
         return afile.read()
+
+
+def read_head_tail(filename, length, marker="\n...\n"):
+    if length <= 0:
+        return ""
+    with open(filename, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        f.seek(0, os.SEEK_SET)
+        if size <= length * 2:
+            data = f.read(length * 2).decode("utf-8", errors="ignore")
+        else:
+            head = f.read(length).decode("utf-8", errors="ignore")
+            f.seek(size - length, os.SEEK_SET)
+            tail = f.read(length).decode("utf-8", errors="ignore")
+            data = head + marker + tail
+    return data.replace("\r\n", "\n")
 
 
 def get_tiny_tail(filename, size=2048, nlines=10):

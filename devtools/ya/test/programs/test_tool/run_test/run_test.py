@@ -85,7 +85,6 @@ from devtools.ya.test.programs.test_tool.run_test.recipe import (  # noqa: E402
     RecipeTimeoutError,
     RecipeWaitTimeout,
     append_traceback_to_file,
-    read_head_tail,
     validate_recipe_context,
 )
 
@@ -1106,7 +1105,7 @@ def restore_chunk_identity(suite, opts):
 
 def read_tail(filename):
     if filename and os.path.exists(filename):
-        return read_head_tail(filename, const.REPORT_SNIPPET_LIMIT)
+        return shared.read_head_tail(filename, const.REPORT_SNIPPET_LIMIT)
 
 
 def setup_namespaces(options):
@@ -2032,9 +2031,9 @@ def main():
                     wrapper_stderr.close()
 
                     if stdout_path:
-                        stdout = read_head_tail(stdout_path, const.REPORT_SNIPPET_LIMIT)
+                        stdout = shared.read_head_tail(stdout_path, const.REPORT_SNIPPET_LIMIT)
                     if stderr_path:
-                        stderr = read_head_tail(stderr_path, const.REPORT_SNIPPET_LIMIT)
+                        stderr = shared.read_head_tail(stderr_path, const.REPORT_SNIPPET_LIMIT)
 
                     if not options.test_stderr and stderr:
                         msg_lines = test_common.to_utf8(stderr).strip(" \n").splitlines()

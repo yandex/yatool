@@ -125,7 +125,7 @@ def truncate_middle(filename, size, msg=None):
 
 def truncate_logs(files, size):
     for filename in files:
-        truncate_middle(filename, size, msg="\n[..truncated..]\n")
+        truncate_middle(filename, size, msg=const.TRUNCATED_MARKER)
 
 
 def remove_links(dir_path):

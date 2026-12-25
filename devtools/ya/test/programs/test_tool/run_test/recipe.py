@@ -11,7 +11,6 @@
 
 import base64
 import functools
-import io
 import json
 import logging
 import os
@@ -25,6 +24,7 @@ from library.python.filelock import FileLock
 
 from exts.hashing import md5_path, md5_value
 from devtools.ya.test import const
+from devtools.ya.test.util import shared
 from devtools.ya.test.programs.test_tool.run_test.recipe_context import (
     RECIPE_CONTEXT_FILE,
     write_recipe_context,
@@ -40,26 +40,12 @@ RECIPE_ENV_FILE = 'env.json.txt'
 POLL_INTERVAL = 0.5  # секунд между итерациями polling loop
 
 
-def read_head_tail(filename, length):
-    """Прочитать начало и хвост файла суммарно до length символов."""
-    with io.open(filename, errors='ignore', encoding='utf-8') as f:
-        f.seek(0, os.SEEK_END)
-        size = f.tell()
-        f.seek(0, os.SEEK_SET)
-        data = f.read(length)
-        pos = size - length * 2
-        if pos > 0:
-            f.seek(pos + length, os.SEEK_SET)
-            return data + "\n...\n" + f.read()
-        return data + f.read()
-
-
 def _read_snippet_for_error(filename):
     """Прочитать фрагмент файла (начало + конец) для вставки в сообщение об ошибке."""
     if not filename or not os.path.exists(filename):
         return ''
     try:
-        return read_head_tail(filename, const.REPORT_SNIPPET_LIMIT)
+        return shared.read_head_tail(filename, const.REPORT_SNIPPET_LIMIT)
     except Exception:
         return ''
 

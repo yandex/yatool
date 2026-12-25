@@ -113,6 +113,22 @@ def readfile(filename):
         return str(e)
 
 
+def find_slowest_unit(errfile):
+    unit_regex = re.compile(r"Test unit written to (.*?/(slow-unit-.*?))\r?\n?$")
+    waiting = False
+    result = None
+    with io.open(errfile, errors='ignore', encoding='utf-8') as afile:
+        for line in afile:
+            if "Slowest unit" in line:
+                waiting = True
+            if waiting and "Test unit written to " in line:
+                match = unit_regex.search(line)
+                if match:
+                    result = (match.group(1), match.group(2))
+                    waiting = False
+    return result
+
+
 def smooth_shutdown(signo, frame):
     SHUTDOWN_REQUESTED.set()
 
@@ -489,13 +505,10 @@ def launch_fuzz(suite, corpus_dirs, logsdir, params, fuzz_options=None, fuzz_dic
             logs['baseunit'] = filename
 
     if slow_units:
-        with io.open(errfile, errors='ignore', encoding='utf-8') as afile:
-            data = afile.read()
         logger.debug("Searching for slow units")
-        m = re.search(r".*Slowest unit.*?Test unit written to (.*?/(slow-unit-.*?))\n", data, flags=re.DOTALL)
-        if m:
-            filename = m.group(1)
-            baseunit = m.group(2)
+        slowest = find_slowest_unit(errfile)
+        if slowest:
+            filename, baseunit = slowest
             slow_unit_filename = os.path.join(logsdir, baseunit)
             logger.debug("Storing %s -> %s", filename, slow_unit_filename)
             shutil.copyfile(filename, slow_unit_filename)
@@ -571,11 +584,10 @@ def set_test_case_status(test_case, errfile, rc, fuzzing):
             " * your target function works really slow - you should check fuzz_iterations_per_second metric, profile code and increase test size\n"
             " * fuzzer found too much cases - probably you should increase test size\n\n"
         )
-        with io.open(errfile, errors='ignore', encoding='utf-8') as afile:
-            test_case.comment += afile.read()
+        test_case.comment += shared.read_head_tail(errfile, MAX_FILE_SIZE // 2, marker=const.TRUNCATED_MARKER)
         return
 
-    error_msg = extract_found_errors(errfile)
+    error_msg = extract_found_errors(errfile, max_size=MAX_FILE_SIZE)
     if error_msg:
         test_case.status = Status.FAIL
         test_case.comment = "[[bad]]Test crashed (return code: [[imp]]{}[[bad]])\n{}".format(
@@ -583,7 +595,7 @@ def set_test_case_status(test_case, errfile, rc, fuzzing):
         )
         return
 
-    error_msg = shared.get_sanitizer_first_error(errfile)
+    error_msg = shared.get_sanitizer_first_error(errfile, max_size=MAX_FILE_SIZE)
     if error_msg:
         test_case.status = Status.FAIL
         test_case.comment = "[[bad]]Test crashed (return code: [[imp]]{}[[bad]])\n{}".format(
@@ -601,8 +613,9 @@ def set_test_case_status(test_case, errfile, rc, fuzzing):
         return
 
     test_case.status = Status.FAIL
-    with io.open(errfile, errors='ignore', encoding='utf-8') as afile:
-        test_case.comment = "[[bad]]Test crashed (return code: [[imp]]{}[[bad]])\n{}".format(rc, afile.read())
+    test_case.comment = "[[bad]]Test crashed (return code: [[imp]]{}[[bad]])\n{}".format(
+        rc, shared.read_head_tail(errfile, MAX_FILE_SIZE // 2, marker=const.TRUNCATED_MARKER)
+    )
 
 
 def search_for_misconfiguration(filename):
@@ -622,11 +635,12 @@ def search_for_misconfiguration(filename):
                     return "Wrong build configuration - {}\n{}".format(line, suggest)
 
 
-def extract_found_errors(filename):
+def extract_found_errors(filename, max_size=MAX_FILE_SIZE):
     err_regexps = [re.compile(p) for p in (r'=+\d+=+\s*ERROR', r'=+\d+=+\s*WARNING')]
     stack_end_regexp = re.compile(r'=+\s*Job \d+ exited')
     found = False
     data = []
+    total_size = 0
 
     with io.open(filename, errors='ignore', encoding='utf-8') as afile:
         while True:
@@ -635,14 +649,22 @@ def extract_found_errors(filename):
                 break
 
             if not found:
-                for regexp in err_regexps:
-                    if regexp.match(line):
-                        found = True
-                        break
+                if line.startswith("="):
+                    for regexp in err_regexps:
+                        if regexp.match(line):
+                            found = True
+                            break
             if found:
                 if stack_end_regexp.search(line):
                     return "".join(data)
+                if max_size is not None and total_size + len(line) > max_size:
+                    remaining = max(0, max_size - total_size)
+                    if remaining:
+                        data.append(line[:remaining])
+                    data.append(const.TRUNCATED_MARKER)
+                    return "".join(data)
                 data.append(line)
+                total_size += len(line)
     if data:
         return "".join(data)
 
@@ -666,9 +688,6 @@ def remove_corpus_data_duplicates(target, dirs):
 
 
 def get_metrics(fuzz_output, stats, corpus_dirs):
-    with io.open(fuzz_output, errors='ignore', encoding='utf-8') as afile:
-        fuzz_data = afile.read()
-
     corpus_size = 0
     for dirname in corpus_dirs:
         nfiles = sum(len(files) for r, d, files in os.walk(dirname))
@@ -684,15 +703,22 @@ def get_metrics(fuzz_output, stats, corpus_dirs):
     def summarize(x, y):
         return x + y
 
-    for name, regex, func in [
-        ("covered_edges", re.compile(r"#\d+\s*DONE\s+cov:\s*(\d+)"), max),
+    done_regex = re.compile(r"#\d+\s*DONE\s+cov:\s*(\d+)")
+    stat_regexes = [
         ("peak_rss_mb", re.compile(r"stat::peak_rss_mb:\s*(\d+)"), max),
         ("fuzz_iterations_per_second", re.compile(r"stat::average_exec_per_sec:\s*(\d+)"), summarize),
         ("number_of_executed_units", re.compile(r"stat::number_of_executed_units:\s*(\d+)"), summarize),
         ("slowest_unit_time_sec", re.compile(r"stat::slowest_unit_time_sec:\s*(\d+)"), max),
-    ]:
-        for match in regex.finditer(fuzz_data):
-            metrics[name] = func(metrics.get(name, 0), int(match.group(1)))
+    ]
+    with io.open(fuzz_output, errors='ignore', encoding='utf-8') as afile:
+        for line in afile:
+            if "DONE" in line:
+                for match in done_regex.finditer(line):
+                    metrics["covered_edges"] = max(metrics.get("covered_edges", 0), int(match.group(1)))
+            if "stat::" in line:
+                for name, regex, func in stat_regexes:
+                    for match in regex.finditer(line):
+                        metrics[name] = func(metrics.get(name, 0), int(match.group(1)))
 
     return metrics
 
