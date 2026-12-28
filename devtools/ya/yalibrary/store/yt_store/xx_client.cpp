@@ -1935,7 +1935,8 @@ namespace NYa {
         static constexpr TDuration DEFAULT_BG_PREPARE_TIMEOUT = TDuration::Seconds(30);
         static constexpr TDuration MAX_APPROPRIATE_REPLICA_LAG = TDuration::Seconds(60);
         static inline const THashSet<TString> NOT_LOADED_META_COLUMNS = {"tablet_hash", "hostname", "GSID", "create_time"};
-        static constexpr TDuration METADATA_REFRESH_AGE_THRESHOLD_SEC = TDuration::Seconds(300);
+        // ~10% of the 240 h cleaner TTL: a row read every hour is rewritten once a day, not on every read
+        static constexpr TDuration METADATA_REFRESH_AGE_THRESHOLD_SEC = TDuration::Hours(23);
         static constexpr size_t INSERT_ROWS_LIMIT = 5000;  // Too high value increases transaction conflicts
         static constexpr TDuration DATA_LOOKUP_TIMEOUT = TDuration::Seconds(60);
         static inline const TString NO_DATA_CODEC = "no_data";
