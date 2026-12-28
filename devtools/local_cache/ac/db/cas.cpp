@@ -102,7 +102,10 @@ namespace NACCache {
         NACCache::TFsBlobProcessor::TParams params = {compress ? config.Codec : CodecNone, OnFS};
 
         processor.PreprocessPut(params);
-        bi.MutableCASHash()->SetUid(processor.GetUid());
+        // Synchronous puts can defer hashing until GetUid. Creating the
+        // optional CASHash first would make an empty UID look caller-supplied.
+        const auto& uid = processor.GetUid();
+        bi.MutableCASHash()->SetUid(uid);
     }
 
     TCASManager::TReturn TCASManager::PutBlob(const TBlobInfo& bi, i32 refCountAdj, TRollbackHandler* transactionHandler) {
