@@ -284,6 +284,7 @@ cdef extern from "devtools/ya/yalibrary/store/yt_store/xx_client.hpp" namespace 
         void PutStat(const TString& key, const TString& value) except +raise_yt_store_error
         TMetrics GetMetrics() except +raise_yt_store_error
         void Shutdown()
+        void WaitForShutdown()
         @staticmethod
         void ValidateRegexp(const TString& re) except +ValueError
         @staticmethod
@@ -301,17 +302,42 @@ cdef extern from "devtools/ya/yalibrary/store/yt_store/xx_client.hpp" namespace 
 
 
 _stores = []
-_exiting = False
+_pool_condition = threading.Condition()
+cdef size_t _pool_operations = 0
+cdef bool _exiting = False
+
+
+# Count under the GIL before releasing it for construction, scheduling or
+# destruction. A daemon cache factory may still be in any of these at exit.
+cdef void _finish_pool_operation() except *:
+    global _pool_operations
+    with _pool_condition:
+        _pool_operations -= 1
+        if not _pool_operations:
+            _pool_condition.notify_all()
 
 
 @atexit.register
 def _on_exit():
     global _exiting
-    _exiting = True
+    cdef YtStoreImpl store
     AtExit()
-    for ref in _stores:
-        if store := ref():
-            store.shutdown()
+    _exiting = True
+    stores = [s for ref in _stores if (s := ref()) is not None]
+
+    # A synchronous Prepare can be waiting for a worker that needs another
+    # store to stop. Cancel every pool first, bypassing Python overrides.
+    for store in stores:
+        store._store_ptr.Shutdown()
+
+    with _pool_condition:
+        while _pool_operations:
+            _pool_condition.wait()
+
+    # A worker that already entered a Python callback needs the GIL to return.
+    for store in stores:
+        with nogil:
+            store._store_ptr.WaitForShutdown()
 
 
 InitializeLogger()
@@ -411,22 +437,40 @@ cdef class YtStoreImpl:
                 raise ValueError(f"Unknown crit_level value: {crit_level}")
         if gsid:
             options.GSID = gsid
-        with nogil:
-            self._store_ptr = new TYtStore(
-                c_proxy,
-                c_data_dir,
-                options
-            )
-        _stores.append(weakref.ref(self))
+        self._create_store(proxy=c_proxy, data_dir=c_data_dir, options=options)
+
+    cdef void _create_store(self, const TString& proxy, const TString& data_dir, const TYtStoreOptions& options) except *:
+        global _pool_operations
+        # A first import from the daemon factory can be too late for atexit.
+        if not threading.main_thread().is_alive() or _exiting:
+            raise RuntimeError("Cannot create a YT store during interpreter shutdown")
+        _pool_operations += 1
+        try:
+            with nogil:
+                self._store_ptr = new TYtStore(proxy, data_dir, options)
+            if _exiting:
+                # The exit handler took its snapshot while we were in new.
+                self._store_ptr.Shutdown()
+                with nogil:
+                    self._store_ptr.WaitForShutdown()
+            else:
+                _stores.append(weakref.ref(self))
+        finally:
+            _finish_pool_operation()
 
     def __dealloc__(self):
+        global _pool_operations
         if _exiting:
             # Let OS destroy everything
             self._store_ptr = NULL
-        else:
-            # nogil is required to allow YtStore internal threads write log messages during termination
-            with nogil:
-                del self._store_ptr
+        elif self._store_ptr != NULL:
+            _pool_operations += 1
+            try:
+                # Workers may need the GIL to log during termination.
+                with nogil:
+                    del self._store_ptr
+            finally:
+                _finish_pool_operation()
 
     def disabled(self) -> bool:
         return self._store_ptr.Disabled()
@@ -465,8 +509,15 @@ cdef class YtStoreImpl:
             options.Get().Uids.push_back(u)
         options.Get().RefreshOnRead = refresh_on_read
         options.Get().ContentUidsEnabled = content_uids
-        with nogil:
-            self._store_ptr.Prepare(options)
+        global _pool_operations
+        if _exiting:
+            return
+        _pool_operations += 1
+        try:
+            with nogil:
+                self._store_ptr.Prepare(options)
+        finally:
+            _finish_pool_operation()
 
     def _do_has(self, uid: str) -> bool:
         cdef TString c_uid = uid

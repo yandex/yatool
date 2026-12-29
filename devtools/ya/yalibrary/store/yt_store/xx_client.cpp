@@ -902,10 +902,10 @@ namespace NYa {
 
             auto promise = InitializeControl_.Init(initTimeout);
             try {
-                ThreadPool_.SafeAddFunc([this, promise = std::move(promise), proxy, dataDir, snapshot = options.ReadConfiguration]() mutable {
+                InitializeTask_ = NThreading::Async([this, promise = std::move(promise), proxy, dataDir, snapshot = options.ReadConfiguration]() mutable {
                     TThread::SetCurrentThreadName("YtStore::Initialize");
                     Initialize(std::move(promise), proxy, dataDir, std::move(snapshot));
-                });
+                }, ThreadPool_);
                 if (CritLevel_ != ECritLevel::NONE) {
                     // Wait for the initialization to complete
                     InitializeControl_.GetValue();
@@ -1700,6 +1700,23 @@ namespace NYa {
             Disabled_ = true;
         }
 
+        void TearDown() noexcept {
+            CancellationSource_.Cancel();
+            // Stop spins until every worker leaves. Wait for network operations
+            // on their futures first, even if initialization or preparation failed.
+            if (InitializeTask_.Initialized()) {
+                InitializeTask_.Wait();
+            }
+            // DoPrepare can still submit reads and append to MetadataTasks_.
+            if (PrepareTask_.Initialized()) {
+                PrepareTask_.Wait();
+            }
+            for (const auto& task : MetadataTasks_) {
+                task.Wait();
+            }
+            ThreadPool_.Stop();
+        }
+
         static inline void ValidateRegexp(const TString& re) {
             TRegExMatch x{re};
         }
@@ -2080,7 +2097,12 @@ namespace NYa {
                 }
             };
 
-            NThreading::TFuture<TPtr> LoadMetaData(TAdaptiveThreadPool& threadPool, TConfigureResultPtr config, TPrepareOptionsPtr options) {
+            NThreading::TFuture<TPtr> LoadMetaData(
+                TAdaptiveThreadPool& threadPool,
+                TConfigureResultPtr config,
+                TPrepareOptionsPtr options,
+                TVector<NThreading::TFuture<void>>& pending)
+            {
                 with_lock(MetaLock_) {
                     Y_ENSURE(!Meta_, "Metadata is already loaded");
                 }
@@ -2099,10 +2121,14 @@ namespace NYa {
                 threadPool.SafeAddFunc([selfPtr = shared_from_this(), loadingColumns, version=config->Version, options, promise] {
                     selfPtr->DoLoadMetaDataByUid(loadingColumns, version, options, promise);
                 });
+                // The store must wait for every submitted load at teardown,
+                // even if another replica wins or preparation fails.
+                pending.push_back(MetadataLoads_.back());
                 if (config->Version >= 3 && options->ContentUidsEnabled) {
                     MetadataLoads_.push_back(NThreading::Async([selfPtr = shared_from_this(), loadingColumns, options] {
                         selfPtr->DoLoadMetaDataBySelfUid(loadingColumns, options);
                     }, threadPool));
+                    pending.push_back(MetadataLoads_.back());
                 }
                 return promise.GetFuture();
             }
@@ -2363,6 +2389,8 @@ namespace NYa {
                     queryOut << ')';
                     queryOut.Finish();
                     auto rows = RetrierPtr_->Do([&] {
+                        // The store can be shut down while Exists is in flight.
+                        RetrierPtr_->ThrowIfCancelled();
                         return Cluster_.Client->SelectRows(query, TSelectRowsOptions().InputRowLimit(Max<i64>()).OutputRowLimit(Max<i64>()).RangeExpansionLimit(Max<ui64>()));
                     });
                     with_lock(MetaLock_) {
@@ -2378,6 +2406,8 @@ namespace NYa {
                         }
                     }
                     DEBUG_LOG << "Fetched (cuid) " << rows.size() << " metadata rows from " << ReaderName() << " in " << (TInstant::Now() - startTime);
+                } catch (const NThreading::TOperationCancelledException&) {
+                    return;
                 } catch (...) {
                     TStringStream errMsg{};
                     errMsg << "Loading metadata (cuid) from " << ReaderName() << " failed with an error: " << CurrentExceptionMessage();
@@ -2491,17 +2521,6 @@ namespace NYa {
         };
 
     private:
-        // Cancels ongoing work and joins the pool threads.
-        void TearDown() noexcept {
-            CancellationSource_.Cancel();
-            // DoPrepare schedules metadata reads on this pool. Stop must not
-            // race with those submissions, even when no caller waited in Has.
-            if (PrepareTask_.Initialized()) {
-                PrepareTask_.Wait();
-            }
-            ThreadPool_.Stop();
-        }
-
         template <class TFunc, class T = std::invoke_result<TFunc()>>
         T CheckDisabledAndDisableOnError(T defaultValue, TFunc&& func) {
             if (!Disabled()) {
@@ -2999,7 +3018,7 @@ namespace NYa {
                 const bool waitForPublication = prepareResultPtr->RequireSyncReplicaForHas && CriticalRead_;
                 bool goodSyncReplicaExists = false;
                 for (auto& reader : prepareResultPtr->Readers) {
-                    auto future = reader->LoadMetaData(ThreadPool_, config, options);
+                    auto future = reader->LoadMetaData(ThreadPool_, config, options, MetadataTasks_);
                     futures.push_back(future);
                     if (waitForPublication && reader->ClusterInfo().Sync) {
                         syncFutures.push_back(future);
@@ -3471,8 +3490,10 @@ namespace NYa {
         NThreading::TCancellationTokenSource CancellationSource_{};
         TAdaptiveThreadPool ThreadPool_{};
         TInitializeControl InitializeControl_{};
+        NThreading::TFuture<void> InitializeTask_{};
         TPrepareControl PrepareControl_{};
         NThreading::TFuture<void> PrepareTask_{};
+        TVector<NThreading::TFuture<void>> MetadataTasks_;
         TYtErrorRetrierPtr RetrierPtr_{};
         THolder<TYtErrorRetrier> LegacyInsertRetrier_;
         THolder<TYtErrorRetrier> PublicationInsertRetrier_;
@@ -3564,6 +3585,10 @@ namespace NYa {
 
     void TYtStore::Shutdown() noexcept {
         Impl_->Shutdown();
+    }
+
+    void TYtStore::WaitForShutdown() noexcept {
+        Impl_->TearDown();
     }
 
     void TYtStore::ValidateRegexp(const TString& re) {

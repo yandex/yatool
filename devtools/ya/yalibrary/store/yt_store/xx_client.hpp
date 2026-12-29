@@ -265,6 +265,9 @@ namespace NYa {
         void DataGc(const TDataGcOptions& options);
         void PutStat(const TString& key, const TString& value);
         void Shutdown() noexcept;
+        // After Shutdown, join the store's workers. Must not race with Prepare
+        // or another join. Python callers must release the GIL.
+        void WaitForShutdown() noexcept;
 
         static void ValidateRegexp(const TString& re);
         static void CreateTables(const TString& proxy, const TString& dataDir, const TCreateTablesOptions& options);
