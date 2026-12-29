@@ -37,7 +37,6 @@ IF (NOT YA_OPENSOURCE)
         devtools/ya/handlers/profile
         devtools/ya/handlers/project
         devtools/ya/handlers/recipe
-        devtools/ya/handlers/svn
         devtools/ya/handlers/update_larry_beta
         devtools/ya/handlers/upload
         devtools/ya/handlers/vmctl
@@ -108,7 +107,6 @@ RECURSE(
     # shell
     # stat
     style
-    svn
     test
     tool
     upload
