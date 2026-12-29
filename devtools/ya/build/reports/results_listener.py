@@ -137,6 +137,7 @@ class NodeFailureListener(ResultsListener):
     cannot start): failed tests are the test reporter's, and the reporter sees
     nothing of such a crash, so the node output is published here with the
     ``test`` stage. Merge nodes are left to the test reporter; a uid is published once.
+    Larry summarizes cancelled nodes separately. They do not identify a root cause.
     A node broken by a failed dependency is skipped: the root cause is already
     in the stream and the node itself adds nothing but the dependency uid. The
     dependents of a root cause are marked when it fails; a broken intermediate
@@ -156,7 +157,7 @@ class NodeFailureListener(ResultsListener):
         self._lock = threading.Lock()
 
     def __call__(self, res=None, build_stage=None):
-        if not res or res.get('status', 0) == 0:
+        if not res or res.get('status', 0) == 0 or res.get('failure_kind') == 'cancelled':
             return
         uid = res['uid']
         with self._lock:
