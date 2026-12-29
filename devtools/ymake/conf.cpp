@@ -525,6 +525,7 @@ void TBuildConfiguration::FillMiscValues() {
     SaveDartCaches_ = !IsFalse(CommandConf.EvalValue("YMAKE_SAVE_DART_CACHES"));
     LoadJsonCacheEarly_ = NYMake::IsTrue(CommandConf.EvalValue("YMAKE_LOAD_JSON_CACHE_EARLY"));
     LoadUidsCacheEarly_ = NYMake::IsTrue(CommandConf.EvalValue("YMAKE_LOAD_UIDS_CACHE_EARLY"));
+    RestoreOutputRulesEarly_ = NYMake::IsTrue(CommandConf.EvalValue("YMAKE_RESTORE_OUTPUT_RULES_EARLY"));
     ParallelRendering = ParallelRendering && !IsFalse(CommandConf.EvalValue("YMAKE_PARALLEL_RENDERING"));
     LoadPLuginsLazily_ = NYMake::IsTrue(CommandConf.EvalValue("YMAKE_LOAD_PLUGINS_LAZILY"));
 

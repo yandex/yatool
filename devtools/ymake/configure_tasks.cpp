@@ -32,7 +32,9 @@ namespace {
 }
 
 asio::awaitable<void> TYMake::BuildDepGraph(TConfigurationExecutor exec) {
-    UpdIter->RestorePropsToUse();
+    if (!Conf.ShouldRestoreOutputRulesEarly()) {
+        UpdIter->RestorePropsToUse();
+    }
 
     TModule& rootModule = Modules.GetRootModule();
     if (!Conf.ReadStartTargetsFromEvlog) {  // in server mode start targets are already added to the graph by evlog server

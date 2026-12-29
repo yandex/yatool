@@ -773,6 +773,8 @@ private:
     THashSet<TPropertyType> RestoreOutputNodeInducedDeps(TConstDepNodeRef node);
 
     void DoPeerQueries(TNodeAddCtx* modNode);
+
+    bool PropsToUseRestored_ = false;
 };
 
 template <class V>

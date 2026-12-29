@@ -1075,6 +1075,10 @@ THashSet<TPropertyType> TUpdIter::RestoreOutputNodeInducedDeps(TConstDepNodeRef 
     THashSet<TPropertyType> inducedDepsToUse;
     for (const auto& edge : node.Edges()) {
         if (edge.Value() == EDT_OutTogetherBack) {
+            // A cached action can still refer to a file that has since changed producers.
+            if (YMake.Conf.ShouldRestoreOutputRulesEarly() && GetOutTogetherDependency(edge.To()).Id() != node.Id()) {
+                continue;
+            }
             auto rule = YMake.IncParserManager.IndDepsRuleByPath(Graph.GetFileName(edge.To()));
             if (rule) {
                 rule->InsertUseActionsTo(inducedDepsToUse);
@@ -1120,6 +1124,10 @@ void TUpdIter::RestorePropsToUse() {
 
 TUsingRules TUpdIter::GetPropsToUse(TDepTreeNode node) const {
     if (!IsOutputType(node.NodeType)) {
+        return {};
+    }
+    // Rules of generated outputs must not suppress the module's own INDUCED_DEPS.
+    if (IsModuleType(node.NodeType) && YMake.Conf.ShouldRestoreOutputRulesEarly()) {
         return {};
     }
     const auto mainOutputIdIt = MainOutputId.find(node.ElemId);
@@ -2257,6 +2265,12 @@ TNodeId TUpdIter::RecursiveAddNode(EMakeNodeType type, const TStringBuf& name, T
 }
 
 TNodeId TUpdIter::RecursiveAddNode(EMakeNodeType type, TElemId id, TModule* module) {
+    // Targets from the event stream can start traversal before BuildDepGraph runs.
+    if (!PropsToUseRestored_ && YMake.Conf.ShouldRestoreOutputRulesEarly()) {
+        RestorePropsToUse();
+        PropsToUseRestored_ = true;
+    }
+
     ParentModule = module;
     //YDIAG(GUpd) << "RA+: " << name << " = " << id << "\n";
     TAddDepIter start(Graph, TAddDepDescr(EDT_Include /*use real?*/, type, id));

@@ -239,6 +239,10 @@ public:
         return LoadUidsCacheEarly_;
     }
 
+    bool ShouldRestoreOutputRulesEarly() const noexcept {
+        return RestoreOutputRulesEarly_;
+    }
+
     bool ShouldLoadPLuginsLazily() const noexcept {
         return LoadPLuginsLazily_  && WriteYdx.empty();  // yndex mode requires plugins to be loaded before creating TYndex instance
     }
@@ -283,6 +287,7 @@ private:
     bool SaveDartCaches_ = true;
     bool LoadJsonCacheEarly_ = false;
     bool LoadUidsCacheEarly_ = false;
+    bool RestoreOutputRulesEarly_ = false;
     bool LoadPLuginsLazily_ = false;
 
     bool UseOnlyYmakeCache_ = false;
