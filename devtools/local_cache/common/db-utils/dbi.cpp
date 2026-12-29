@@ -109,6 +109,20 @@ namespace NCachesPrivate {
         return out;
     }
 
+    void TStmtSeq::ExecuteExclusive(TSQLiteDB& db, const TVector<TStringBuf>& resources) {
+        TSQLiteStatement(db, "BEGIN EXCLUSIVE").Execute();
+        try {
+            TStmtSeq schema(db, resources);
+            TSQLiteStatement(db, "COMMIT").Execute();
+        } catch (...) {
+            // SQLite may have rolled back the transaction on its own.
+            if (!sqlite3_get_autocommit(db.Handle())) {
+                sqlite3_exec(db.Handle(), "ROLLBACK", nullptr, nullptr, nullptr);
+            }
+            throw;
+        }
+    }
+
     TStmtSeq::TStmtSeq(TSQLiteDB& db, const TVector<TStringBuf>& resources) {
         Y_DEFER {
             for (auto& s : Stmts_) {

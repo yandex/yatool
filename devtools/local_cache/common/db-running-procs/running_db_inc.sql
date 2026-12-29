@@ -1,5 +1,3 @@
-BEGIN EXCLUSIVE;
-
 -- Individual running processes
 CREATE TABLE IF NOT EXISTS running(
     ROWID INTEGER NOT NULL,
@@ -27,5 +25,3 @@ CREATE TABLE IF NOT EXISTS running_tasks(
     PRIMARY KEY(ROWID),
     UNIQUE(running_ref)
 );
-
-COMMIT;

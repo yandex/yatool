@@ -19,6 +19,8 @@ namespace NCachesPrivate {
     public:
         TStmtSeq(NSQLite::TSQLiteDB& db, const TVector<TStringBuf>& resources);
 
+        static void ExecuteExclusive(NSQLite::TSQLiteDB& db, const TVector<TStringBuf>& resources);
+
     private:
         TList<NSQLite::TSQLiteStatement> Stmts_;
     };

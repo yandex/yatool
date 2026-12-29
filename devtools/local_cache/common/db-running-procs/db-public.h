@@ -18,13 +18,15 @@ namespace NCachesPrivate {
     template <EIncrementalTaskErasure Incremental = NonIncrementalTaskErasure>
     class TCreateProcTablesStmt : TNonCopyable {
     public:
-        TCreateProcTablesStmt(NSQLite::TSQLiteDB& db)
-            : Tables_(db, TVector<TStringBuf>({TStringBuf(Incremental == NonIncrementalTaskErasure ? "running_db" : "running_db_inc")}))
-        {
-        }
+        static constexpr TStringBuf Resource = Incremental == NonIncrementalTaskErasure ? "running_db" : "running_db_inc";
 
-    private:
-        ::NCachesPrivate::TStmtSeq Tables_;
+        TCreateProcTablesStmt(NSQLite::TSQLiteDB& db) {
+            if constexpr (Incremental == IncrementalTaskErasure) {
+                TStmtSeq::ExecuteExclusive(db, {Resource});
+            } else {
+                TStmtSeq tables(db, {Resource});
+            }
+        }
     };
 
     struct TRunningQueriesStmtsEnum {

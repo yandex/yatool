@@ -24,17 +24,23 @@ namespace NACCachePrivate {
 
     class TCreateTablesStmt : TNonCopyable {
     public:
-        TCreateTablesStmt(NSQLite::TSQLiteDB& db)
-            : Tables_(db, TVector<TStringBuf>({TStringBuf("ac/db")}))
-            , TablesProcs_(db)
-            , Views_(db, TVector<TStringBuf>({TStringBuf("ac/views")}))
-        {
-        }
+        enum class ECreation {
+            SeparateTransactions,
+            SingleTransaction,
+        };
 
-    private:
-        ::NCachesPrivate::TStmtSeq Tables_;
-        ::NCachesPrivate::TCreateProcTablesStmt<ProcCleanupMode> TablesProcs_;
-        ::NCachesPrivate::TStmtSeq Views_;
+        TCreateTablesStmt(NSQLite::TSQLiteDB& db, ECreation creation = ECreation::SeparateTransactions) {
+            using TProcTables = ::NCachesPrivate::TCreateProcTablesStmt<ProcCleanupMode>;
+            using ::NCachesPrivate::TStmtSeq;
+            if (creation == ECreation::SingleTransaction) {
+                static_assert(ProcCleanupMode == ::NCachesPrivate::IncrementalTaskErasure);
+                TStmtSeq::ExecuteExclusive(db, {"ac/db", TProcTables::Resource, "ac/views"});
+                return;
+            }
+            TStmtSeq::ExecuteExclusive(db, {"ac/db"});
+            TProcTables processes(db);
+            TStmtSeq::ExecuteExclusive(db, {"ac/views"});
+        }
     };
 
     class TDropTablesStmt : TNonCopyable {

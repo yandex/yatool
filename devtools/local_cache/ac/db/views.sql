@@ -1,5 +1,3 @@
-BEGIN EXCLUSIVE;
-
 CREATE VIEW IF NOT EXISTS acs_blob_plain(
     buid, bref, codec, bmode, relative_path, acs_ref, stored_kind
 ) AS
@@ -47,5 +45,3 @@ CREATE VIEW IF NOT EXISTS analyze_files(
 ) AS
     SELECT SUM(blobs.fs_size), SUM(blobs.size), analyze_helper.relative_path, SUM(analyze_helper.acs_count)
         FROM blobs INNER JOIN analyze_helper ON blobs.ROWID == analyze_helper.blob_ref GROUP BY analyze_helper.relative_path;
-
-COMMIT;
