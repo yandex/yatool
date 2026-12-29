@@ -11,18 +11,7 @@ import yalibrary.vcs as vcs
 from devtools.ya.test.util import shared, tools
 from devtools.ya.yalibrary.vcs import arc
 
-try:
-    import yalibrary.svn as svn
-
-    svn_available = True
-except ImportError:
-    svn_available = False
-
-
 logger = logging.getLogger(__name__)
-
-
-SVN_CHOOSE_POLICY = svn.SvnChoosePolicy.prefer_local_svn_but_not_16() if svn_available else None
 
 
 def get_options():
@@ -48,12 +37,7 @@ def get_options():
 
 def _vcs_add(source_root, target):
     vcs_type = vcs.detect_vcs_type(cwd=source_root)
-    if vcs_type == "svn" and svn_available:
-        if not svn.is_under_control(target, svn_choose_policy=SVN_CHOOSE_POLICY):
-            logger.debug("%s is not under svn - going to add", target)
-            svn.svn_add(target, parents=True, svn_choose_policy=SVN_CHOOSE_POLICY)
-            logger.info("Corpus was successfully updated, run 'svn diff %s' to see changes", target)
-    elif vcs_type == "arc":
+    if vcs_type == "arc":
         arc_vcs = arc.Arc(source_root)
         arc_vcs.add(paths=[target])
         logger.info("Corpus was successfully updated, run 'arc diff HEAD %s' to see changes", target)
