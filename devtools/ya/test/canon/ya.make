@@ -23,10 +23,7 @@ PEERDIR(
 )
 
 IF (NOT YA_OPENSOURCE)
-    PEERDIR(
-        devtools/ya/yalibrary/svn
-        devtools/ya/test/canon/upload
-    )
+    PEERDIR(devtools/ya/test/canon/upload)
 ENDIF()
 
 END()

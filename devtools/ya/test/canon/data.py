@@ -31,10 +31,6 @@ from yalibrary.vcs import detect
 
 import app_config
 
-if app_config.in_house:
-    import yalibrary.svn as svn
-
-
 DEFAULT_FILE_GROUP_SIZE = 200 * 1024 * 1024
 SANDBOX_CANONICAL_RESOURCE_TYPE = "CANONICAL_TEST_DATA"
 
@@ -67,91 +63,6 @@ class VCS(object):
 
     def apply(self, test_canonical_dir):
         raise NotImplementedError()
-
-
-class SvnRepo(VCS):
-    try:
-        SVN_CHOOSE_POLICY = svn.SvnChoosePolicy.prefer_local_svn_but_not_16()
-    except NameError:
-        SVN_CHOOSE_POLICY = None
-
-    name = "svn"
-
-    def __init__(self, arcadia_root):
-        self._active = svn.is_under_control(arcadia_root, svn_choose_policy=SvnRepo.SVN_CHOOSE_POLICY)
-
-    def active(self):
-        return self._active
-
-    def apply(self, test_canonical_dir):
-        test_suite_canonical_dir = os.path.abspath(os.path.join(test_canonical_dir, ".."))
-        test_suite_dir = os.path.abspath(os.path.join(test_suite_canonical_dir, ".."))
-        if svn.is_under_control(
-            test_suite_dir, svn_choose_policy=SvnRepo.SVN_CHOOSE_POLICY
-        ) and not svn.is_under_control(test_suite_canonical_dir, svn_choose_policy=SvnRepo.SVN_CHOOSE_POLICY):
-            # if test suite canonical dir is not under svn - add it (only it)
-            yatest_logger.debug("Adding to svn test suite canonical dir %s", test_suite_canonical_dir)
-            svn.svn_add(test_suite_canonical_dir, depth='empty', svn_choose_policy=SvnRepo.SVN_CHOOSE_POLICY)
-        if (
-            os.path.exists(test_canonical_dir)
-            and svn.is_under_control(test_suite_canonical_dir, svn_choose_policy=SvnRepo.SVN_CHOOSE_POLICY)
-            and not svn.is_under_control(test_canonical_dir, svn_choose_policy=SvnRepo.SVN_CHOOSE_POLICY)
-        ):
-            # add test canonical dir
-            svn.svn_add(test_canonical_dir, svn_choose_policy=SvnRepo.SVN_CHOOSE_POLICY)
-
-        # check and fix missed and new files
-        svn_st = svn.svn_st(test_canonical_dir, svn_choose_policy=SvnRepo.SVN_CHOOSE_POLICY)
-        for_svn_rm = []
-        for_svn_add = []
-        for path, path_st in svn_st.items():
-            if path_st["item"] == "missing":
-                for_svn_rm.append(path)
-            if path_st["item"] == "unversioned":
-                for_svn_add.append(path)
-        if for_svn_rm:
-            with tmp.temp_file() as rm_targets:
-                with open(rm_targets, "w") as rm_targets_file:
-                    rm_targets_file.write("\n".join(for_svn_rm))
-                svn.svn_rm(targets=rm_targets, svn_choose_policy=SvnRepo.SVN_CHOOSE_POLICY)
-        if for_svn_add:
-            with tmp.temp_file() as add_targets:
-                with open(add_targets, "w") as add_targets_file:
-                    add_targets_file.write("\n".join(for_svn_add))
-                svn.svn_add(targets=add_targets, svn_choose_policy=SvnRepo.SVN_CHOOSE_POLICY)
-
-
-class HgRepo(VCS):
-    name = "hg"
-
-    def __init__(self, arcadia_root):
-        self._active = (
-            devtools.ya.test.system.process.execute(
-                [tools.tool('hg'), "branch"], cwd=arcadia_root, check_exit_code=False
-            ).exit_code
-            == 0
-        )
-
-    def active(self):
-        return self._active
-
-    def apply(self, test_canonical_dir):
-        st = devtools.ya.test.system.process.execute(
-            [tools.tool('hg'), "status", test_canonical_dir, "-T", "json"], cwd=test_canonical_dir
-        )
-        status = json.loads(st.std_out)
-        to_be_added = []
-        to_be_removed = []
-        for rec in status:
-            path = os.path.join(test_canonical_dir, rec["path"])
-            if rec["status"] == "?":
-                to_be_added.append(path)
-            elif rec["status"] == "!":
-                to_be_removed.append(path)
-        if to_be_added:
-            devtools.ya.test.system.process.execute([tools.tool('hg'), "add"] + to_be_added)
-        if to_be_removed:
-            devtools.ya.test.system.process.execute([tools.tool('hg'), "rm"] + to_be_removed)
 
 
 class ArcRepo(VCS):
@@ -937,11 +848,7 @@ class CanonicalData(object):
 
         vcs_type, _, _ = detect([self._arc_path])
         yatest_logger.debug("Detected vcs: %s", vcs_type)
-        if 'svn' in vcs_type:
-            repo = SvnRepo(self._arc_path)
-        elif 'hg' in vcs_type:
-            repo = HgRepo(self._arc_path)
-        elif 'arc' in vcs_type:
+        if 'arc' in vcs_type:
             repo = ArcRepo(self._arc_path)
         else:
             repo = DummyRepo(self._arc_path)
