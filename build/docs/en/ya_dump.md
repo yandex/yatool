@@ -110,7 +110,6 @@ To search for information taking into account the test builds, add the `-t` opti
 
 The **second group** provides various information from the build system. It includes:
 
-- [`ya dump groups`](#ya-dump-groups): Groups of project owners.
 - [`ya dump json-test-list`](#ya-dump-json-test-list): Information about tests.
 - [`ya dump recipes`](#ya-dump-recipes): Information about recipes.
 - [`ya dump conf-docs`](#ya-dump-conf-docs): Macro and module documentation.
@@ -350,17 +349,6 @@ The majority of `ya make` build options are supported as well:
 },
 ...
 ```
-### ya dump groups
-
-It outputs information in JSON format about all participants or selected groups, including name, participants, and mailing list.
-
-Command: `ya dump groups [OPTION]... [GROUPS]...`
-
-Options:
-- `--all_groups`: All information about groups (default).
-- `--groups_with_users`: Information only about participants.
-- `--mailing_lists`: Only mailing lists.
-
 ### ya dump json-test-list
 
 Outputs JSON-formatted information about tests.

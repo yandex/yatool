@@ -110,7 +110,6 @@ ya dump modules --help
 
 **Вторая группа** — это различная информация от системы сборки. К ней относятся:
 
-- [`ya dump groups`](#ya-dump-groups) — группы владельцев проектов.
 - [`ya dump json-test-list`](#ya-dump-json-test-list) — информация о тестах.
 - [`ya dump recipes`](#ya-dump-recipes) — информация о рецептах.
 - [`ya dump conf-docs`](#ya-dump-conf-docs) — документация по макросам и модулям.
@@ -350,17 +349,6 @@ Traceback (most recent call last):
 },
 ...
 ```
-### ya dump groups
-
-Выводит информацию в формате JSON обо всех участников или выбранных группах, включая имя, участников и почтовый список рассылки.
-
-Команда: `ya dump groups [OPTION]... [GROUPS]...`
-
-Опции:
-- `--all_groups` — вся информация о группах (default).
-- `--groups_with_users` — только информация об участниках.
-- `--mailing_lists` — только списки рассылки.
-
 ### ya dump json-test-list
 
 Выводит форматированный JSON с информацией о тестах.

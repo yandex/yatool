@@ -38,10 +38,7 @@ PEERDIR(
 )
 
 IF (NOT YA_OPENSOURCE)
-    PEERDIR(
-        devtools/ya/handlers/dump/arcadia_specific
-        devtools/ya/yalibrary/build_graph_cache
-    )
+    PEERDIR(devtools/ya/yalibrary/build_graph_cache)
 ENDIF()
 
 END()

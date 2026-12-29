@@ -84,7 +84,6 @@ from devtools.ya.build.ya_make import DisplayMessageSubscriber, YmakeEvlogSubscr
 from devtools.ya.build.build_graph_cache.dump_integration import compute_dump_ymake_build_root_and_conf_dir
 
 import devtools.ya.app
-import app_config
 
 logger = logging.getLogger(__name__)
 
@@ -417,10 +416,6 @@ class DumpYaHandler(CompositeHandler):
             opts=self.common_opts + self.common_build_facade_opts() + [DumpTestListOptions(), DumpRecipesOptions()],
         )
         self['debug'] = debug_handler
-        if app_config.in_house:
-            import devtools.ya.handlers.dump.arcadia_specific as arcadia_specific
-
-            self['groups'] = arcadia_specific.GroupsHandler()
 
 
 def do_dump_root(params):
