@@ -2631,6 +2631,7 @@ class YaMake:
                         from devtools.libs.limits.python import limits
 
                         client_address = managed_channel.client_address(address)
+                        nice_increment, check_pinned_nice = larry_client.command_nice_options(self.opts, client_address)
                         client = LarryClient(
                             callback,
                             self.ctx.graph,
@@ -2673,7 +2674,8 @@ class YaMake:
                             environment_whitelist=self.opts.larry_environment_whitelist,
                             test_environment_whitelist=self.opts.larry_test_environment_whitelist,
                             build_directory=self.opts.requested_build_directory,
-                            nice_increment=larry_client.command_nice_increment(self.opts, client_address),
+                            nice_increment=nice_increment,
+                            check_pinned_nice=check_pinned_nice,
                             keep_build_roots=self.opts.keep_temps,
                             private_net_ns=self.opts.private_net_ns,
                             enforce_output_size=self.opts.limit_build_root_size,
