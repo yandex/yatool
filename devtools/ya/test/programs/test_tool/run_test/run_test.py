@@ -698,12 +698,11 @@ class TraceFileWatcher(object):
                             msg += " (pid: {})".format(self.pid)
                         if self._test_cwd:
                             msg += " in {}".format(self._test_cwd)
-                        status_msg = msg + "\n"
 
                         if self._output_style == 'make':
                             app_ctx.display.emit_message("##" + msg + "\n")
 
-                        app_ctx.display.emit_status(status_msg)
+                        app_ctx.display.emit_status(msg)
 
                         self._displayed_tests.add((testcase, testcase.status))
             except Exception:

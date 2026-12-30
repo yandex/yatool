@@ -20,7 +20,8 @@ SUFFIXES = {0: "b", 1: "K", 2: "M", 3: "G", 4: "T"}
 
 class DryFormatter(object):
     def format_status(self, text):
-        return "##status##{}".format(text)
+        """Format a single-line status supplied without a line ending."""
+        return "##status##{}\n".format(text)
 
     def format_message(self, text):
         return text
