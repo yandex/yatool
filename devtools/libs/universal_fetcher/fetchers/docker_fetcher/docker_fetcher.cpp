@@ -28,7 +28,10 @@ namespace NUniversalFetcher {
                 if (!Metrics_) {
                     Metrics_ = &DummyMetrics_;
                 }
-                // Y_ENSURE(params.AuthJsonFile);
+                if (params.AuthMode == TParams::EAuthMode::Anonymous) {
+                    Y_ENSURE(!params.AuthJsonFile, "Anonymous Docker access is incompatible with AuthJsonFile");
+                    Y_ENSURE(params._SkopeoArgs.empty(), "Anonymous Docker access is incompatible with extra skopeo arguments");
+                }
                 // TODO(trofimenkov): better access(2) check
                 if (params.AuthJsonFile) {
                     TFileInput in(params.AuthJsonFile);
@@ -37,12 +40,11 @@ namespace NUniversalFetcher {
             }
 
             TFetchResult Fetch(const TString& uri, const TDstPath& dst_, const TFetchParams& params, TCancellationToken cancellation) override {
-                Y_UNUSED(params, cancellation); // TODO(jolex007@): fix it
                 auto dstPath = dst_;
                 dstPath.SetFileNameIfEmpty("image.tar");
 
                 try {
-                    ui64 imageSize = GetImageSize(uri, cancellation);
+                    ui64 imageSize = GetImageSize(uri, cancellation, params.CancellationMode);
                     if (imageSize > Params_.ImageSizeLimit) {
                         Metrics_->OnTooLargeImage();
                         return {
@@ -50,30 +52,16 @@ namespace NUniversalFetcher {
                             .Error = TStringBuilder() << "Image size (" << imageSize << ") is more than limit " << Params_.ImageSizeLimit
                         };
                     }
-                } catch (const yexception& e) {
-                    Metrics_->OnFailedToGetImageSize();
-                    return {
-                        .Status = EFetchStatus::NonRetriableError,
-                        .Error = e.what()
-                    };
-                }
-
-                TVector<TString> args{Params_.SkopeoBinaryPath, "--insecure-policy", "copy", uri, TString("docker-archive:") + dstPath.FilePath()};
-                if (Params_.AuthJsonFile) {
-                    args.push_back("--src-authfile");
-                    args.push_back(Params_.AuthJsonFile);
-                }
-                if (Params_._SkopeoArgs) {
-                    for (auto& arg : Params_._SkopeoArgs) {
-                        args.push_back(arg);
+                } catch (const TOperationCancelledException& e) {
+                    if (params.CancellationMode == EFetchCancellationMode::Cooperative) {
+                        throw;
                     }
+                    return ImageSizeError(e);
+                } catch (const yexception& e) {
+                    return ImageSizeError(e);
                 }
 
-                IProcessRunner::TRunParams runParams = {
-                    .Timeout = Params_.Timeout,
-                };
-                Log() << TLOG_INFO << "Run skopeo: " << JoinSeq(" ", args);
-                auto res = ProcessRunner_->Run(args, runParams, cancellation);
+                auto res = RunSkopeo(CopyArgs(uri, dstPath), cancellation, params.CancellationMode);
                 if (cancellation.IsCancellationRequested()) {
                     Log() << TLOG_INFO << "Skopeo run cancelled";
                     return {EFetchStatus::Cancelled};
@@ -82,21 +70,7 @@ namespace NUniversalFetcher {
                 if (res.StdErr && !res.StdErr.empty() && res.StdErr.find("no image found in image index for architecture") != TString::npos) {
                     Log() << TLOG_INFO << "No image found in image index for architecture, trying to fetch it with --override-os linux";
 
-                    args.clear();
-                    args = {Params_.SkopeoBinaryPath, "--insecure-policy", "--override-os", "linux", "copy", uri, TString("docker-archive:") + dstPath.FilePath()};
-                    if (Params_.AuthJsonFile) {
-                        args.push_back("--src-authfile");
-                        args.push_back(Params_.AuthJsonFile);
-                    }
-                    if (Params_._SkopeoArgs) {
-                        for (auto& arg : Params_._SkopeoArgs) {
-                            args.push_back(arg);
-                        }
-                    }
-
-                    Log() << TLOG_INFO << "Run skopeo: " << JoinSeq(" ", args);
-                    res = ProcessRunner_->Run(args, runParams, std::move(cancellation));
-
+                    res = RunSkopeo(CopyArgs(uri, dstPath, "linux"), cancellation, params.CancellationMode);
                     if (cancellation.IsCancellationRequested()) {
                         Log() << TLOG_INFO << "Skopeo run cancelled";
                         return {EFetchStatus::Cancelled};
@@ -125,14 +99,14 @@ namespace NUniversalFetcher {
                 };
             }
 
-            ui64 GetImageSize(const TString& uri, TCancellationToken cancellation) {
-                auto resJson = GetImageInfo(uri, cancellation);
+            ui64 GetImageSize(const TString& uri, const TCancellationToken& cancellation, EFetchCancellationMode mode) {
+                auto resJson = GetImageInfo(uri, cancellation, mode);
 
                 if (resJson.Has("manifests")) {
                     Log() << TLOG_INFO << "Manifests found, trying to find amd64 digest to get size";
                     auto newUri = ChooseManifest(uri, resJson);
                     Y_ENSURE(newUri);
-                    resJson = GetImageInfo(newUri, cancellation);
+                    resJson = GetImageInfo(newUri, cancellation, mode);
                 }
                 return CalcImageSize(resJson);
             }
@@ -146,6 +120,49 @@ namespace NUniversalFetcher {
             }
 
         private:
+            TFetchResult ImageSizeError(const yexception& e) {
+                Metrics_->OnFailedToGetImageSize();
+                return {
+                    .Status = EFetchStatus::NonRetriableError,
+                    .Error = e.what()
+                };
+            }
+
+            IProcessRunner::TResult RunSkopeo(const TVector<TString>& args, const TCancellationToken& cancellation,
+                                               EFetchCancellationMode mode, IOutputStream* output = nullptr) {
+                Log() << TLOG_INFO << "Run skopeo: " << JoinSeq(" ", args);
+                if (mode == EFetchCancellationMode::Cooperative) {
+                    cancellation.ThrowIfCancellationRequested();
+                }
+                return ProcessRunner_->Run(args, {.Timeout = Params_.Timeout, .OutputStream = output}, cancellation);
+            }
+
+            struct TRegistryFlags {
+                const char* NoCreds;
+                const char* VerifyTls;
+                const char* AuthFile;
+            };
+
+            void AppendRegistryArgs(TVector<TString>& args, TRegistryFlags flags) const {
+                if (Params_.AuthMode == TParams::EAuthMode::Anonymous) {
+                    args.insert(args.end(), {flags.NoCreds, flags.VerifyTls});
+                } else if (Params_.AuthJsonFile) {
+                    args.insert(args.end(), {flags.AuthFile, Params_.AuthJsonFile});
+                }
+                args.insert(args.end(), Params_._SkopeoArgs.begin(), Params_._SkopeoArgs.end());
+            }
+
+            TVector<TString> CopyArgs(const TString& uri, const TDstPath& dstPath, const TString& overrideOs = {}) const {
+                TVector<TString> args{Params_.SkopeoBinaryPath, "--insecure-policy"};
+                if (overrideOs) {
+                    args.insert(args.end(), {"--override-os", overrideOs});
+                }
+                args.insert(args.end(), {"copy", uri, TString("docker-archive:") + dstPath.FilePath()});
+                AppendRegistryArgs(args, {.NoCreds = "--src-no-creds", .VerifyTls = "--src-tls-verify=true", .AuthFile = "--src-authfile"});
+
+                return args;
+            }
+
             ui64 CalcImageSize(const NJson::TJsonValue& jsonManifest) {
                 ui64 size = 0;
                 size += jsonManifest["config"]["size"].GetUIntegerSafe();
@@ -178,26 +195,16 @@ namespace NUniversalFetcher {
                 return newUri;
             }
 
-            NJson::TJsonValue GetImageInfo(const TString& uri, TCancellationToken cancellation) {
+            NJson::TJsonValue GetImageInfo(const TString& uri, const TCancellationToken& cancellation, EFetchCancellationMode mode) {
                 TVector<TString> args{Params_.SkopeoBinaryPath, "inspect", "--raw"};
-                if (Params_.AuthJsonFile) {
-                    args.push_back("--authfile");
-                    args.push_back(Params_.AuthJsonFile);
-                }
-                if (Params_._SkopeoArgs) {
-                    for (auto& arg : Params_._SkopeoArgs) {
-                        args.push_back(arg);
-                    }
-                }
+                AppendRegistryArgs(args, {.NoCreds = "--no-creds", .VerifyTls = "--tls-verify=true", .AuthFile = "--authfile"});
                 args.push_back(uri);
 
-                Log() << TLOG_INFO << "Run skopeo: " << JoinSeq(" ", args);
                 TStringStream stdOut;
-                IProcessRunner::TRunParams runParams = {
-                    .Timeout = Params_.Timeout,
-                    .OutputStream = &stdOut
-                };
-                auto res = ProcessRunner_->Run(args, runParams, std::move(cancellation));
+                auto res = RunSkopeo(args, cancellation, mode, &stdOut);
+                if (mode == EFetchCancellationMode::Cooperative) {
+                    cancellation.ThrowIfCancellationRequested();
+                }
                 if (res.ExitStatus) {
                     ythrow yexception() << "Failed to run skopeo: " << res.StdErr;
                 }
