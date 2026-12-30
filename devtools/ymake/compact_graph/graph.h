@@ -1038,10 +1038,11 @@ public:
                 TNodeId newEnd = newDest[0];
                 Y_ASSERT(IsValidNode(newEnd));
                 edge.SetId(newEnd);
+                const auto value = edge.Value();
                 for (size_t i = 1; i < newDest.size(); i++) {
                     newEnd = newDest[i];
                     Y_ASSERT(IsValidNode(newEnd));
-                    node.AddEdge(newEnd, edge.Value());
+                    node.AddEdge(newEnd, value);
                 }
             }
         }
