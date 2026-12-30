@@ -6,6 +6,7 @@ PY_SRCS(
     cache_statistics.py
     graph.py
     graph_metrics.py
+    larry_origins.py
     statistics.py
     changelist_stats.py
 )

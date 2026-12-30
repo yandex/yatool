@@ -1,6 +1,7 @@
 from array import array
 from typing import NamedTuple
 
+from devtools.ya.build.stat import larry_origins
 from devtools.ya.yalibrary.runner.diagnostics import result_source as result_sources
 
 from devtools.ya.build.stat.graph import _get_log
@@ -169,7 +170,7 @@ def collect_cache_statistics(
         local_cached_task_count=sum(t == 'get from local cache' for t in prepare_types.values())
         + sum(origin == 'local_cache' for origin in restore_origins.values()),
         dist_cached_task_count=sum(t == 'get from dist cache' for t in prepare_types.values())
-        + sum(origin == 'yt_cache' for origin in restore_origins.values()),
+        + sum(origin in larry_origins.REMOTE_CACHE for origin in restore_origins.values()),
     )
     for index, flag in enumerate(flags):
         if not flag & _LEGACY_RUN:

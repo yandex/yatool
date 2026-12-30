@@ -13,6 +13,7 @@ from collections import defaultdict
 from collections.abc import Iterator, Iterable, Generator
 from dataclasses import dataclass, field
 
+from devtools.ya.build.stat import larry_origins
 from yalibrary.fetcher import http_client
 from devtools.ya.yalibrary.runner.diagnostics import result_source as result_sources
 from yalibrary.status_view.helpers import format_paths
@@ -422,7 +423,7 @@ class GraphStats:
         for task in self.get_all_nodes():
             if task in self._node_preparation_tasks:
                 continue
-            if isinstance(task, RunTask) and task.cache_origin in ('local_cache', 'yt_cache'):
+            if isinstance(task, RunTask) and task.cache_origin in larry_origins.CACHE:
                 restore = 'FromCache' if task.cache_origin == 'local_cache' else 'FromDistCache'
                 outputs = list(task.abstract.meta.get('outputs', ()))
                 if len(outputs) >= 6:
@@ -443,7 +444,7 @@ class GraphStats:
     def get_report_critical_path(self) -> 'tuple[_Time, list[BaseTask]]':
         def visible(task):
             return task not in self._node_preparation_tasks and not (
-                isinstance(task, RunTask) and task.cache_origin in ('local_cache', 'yt_cache')
+                isinstance(task, RunTask) and task.cache_origin in larry_origins.CACHE
             )
 
         if not self._node_preparation_tasks and all(visible(task) for task in self.run_tasks.values()):

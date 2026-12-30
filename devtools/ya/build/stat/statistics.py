@@ -16,6 +16,7 @@ import exts.yjson as json
 from humanfriendly import format_size
 from yalibrary.monitoring import YaMonEvent
 
+from devtools.ya.build.stat import larry_origins
 import devtools.ya.core.report
 import devtools.ya.test.const as test_const
 from devtools.ya.build.stat.graph import (
@@ -476,7 +477,7 @@ def print_cache_statistics(graph, filename, display):
                 tests_task_count += 1
 
     local_cached_task_count = sum(task.cache_origin == 'local_cache' for task in graph.run_tasks.values())
-    dist_cached_task_count = sum(task.cache_origin == 'yt_cache' for task in graph.run_tasks.values())
+    dist_cached_task_count = sum(task.cache_origin in larry_origins.REMOTE_CACHE for task in graph.run_tasks.values())
     # Count origins or legacy records, not the derived presentation of an origin.
     for x in graph.prepare_tasks.values():
         task_type = x.get_type()
