@@ -6,7 +6,9 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <regex>
+#include <string_view>
 
 namespace {
 
@@ -132,19 +134,22 @@ void TSpecBasedGenerator::SetupHandmadeFunctions(TJinjaEnvPtr& JinjaEnv) {
         return list;
     };
 
-    auto rsplitFunction = [](const std::string& str, const std::string& delimeter, int count) {
+    auto rsplitFunction = [](std::string_view str, std::string_view delimiter, int count) {
         jinja2::ValuesList list;
         if (!str.empty()) {
-            size_t bpos = str.size() - 1;
-            size_t dpos;
-            while (((dpos = str.rfind(delimeter, bpos)) != std::string::npos) && (!count || count > 1)) {
-                list.insert(list.begin(), str.substr(dpos + delimeter.size(), bpos - dpos));
-                bpos = dpos - delimeter.size();
+            while (!count || count > 1) {
+                const auto match = std::ranges::find_end(str, delimiter);
+                if (match.empty()) {
+                    break;
+                }
+                list.emplace_back(std::string(match.end(), str.end()));
+                str = std::string_view(str.begin(), match.begin());
                 if (count > 1) {
-                    if (--count == 1) break;
+                    --count;
                 }
             }
-            list.insert(list.begin(), str.substr(0, bpos + 1));
+            list.emplace_back(std::string(str));
+            std::ranges::reverse(list);
         }
         return list;
     };
