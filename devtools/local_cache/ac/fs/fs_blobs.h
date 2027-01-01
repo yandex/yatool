@@ -267,7 +267,7 @@ namespace NACCache {
         /// No-op if params.Mode != OnFS
         void RemoveBlob(const TParams& params, TFsInfo& info);
 
-        /// True if blob is expected on FS but neither in store (plain or zstd) nor put in current transaction (lstat only).
+        /// Check the representation named by the database unless this transaction already put the file.
         bool IsMissingInStore(const TParams& params);
 
         /// Get file information in or out of store.

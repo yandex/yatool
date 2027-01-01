@@ -3,7 +3,7 @@
 SELECT uid AS Uid, ROWID AS Rowid FROM blobs WHERE ROWID > @Rowid ORDER BY ROWID ASC LIMIT 64;
 
 -- STMT: GetBlobRowid
-SELECT ROWID AS Rowid, stored_kind AS DBStoreMode, ref_count AS RefCount FROM blobs WHERE uid == @Uid;
+SELECT ROWID AS Rowid, stored_kind AS DBStoreMode, ref_count AS RefCount, IFNULL(codec, '') AS Codec FROM blobs WHERE uid == @Uid;
 
 -- STMT: InsertBlob
 INSERT INTO blobs(uid, stored_kind, content, size, fs_size, mode, ref_count, codec)

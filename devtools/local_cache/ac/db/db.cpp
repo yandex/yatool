@@ -70,12 +70,14 @@ namespace NACCachePrivate {
             bool exists = Get(GetBlobRowid).Step();
             auto copyMode = processor.GetRequestedOptimization();
             EBlobStoreMode storeMode = OnFS;
+            ECodec storedCodec = CodecNone;
             if (exists) {
-                Y_ABORT_UNLESS(Get(GetBlobRowid).ColumnCount() == 3);
+                Y_ABORT_UNLESS(Get(GetBlobRowid).ColumnCount() == 4);
 
                 rowid = GetColumnInt64(GetBlobRowid, 0, "Rowid");
                 storeMode = static_cast<EBlobStoreMode>(GetColumnInt64(GetBlobRowid, 1, "DBStoreMode"));
                 oldRefCount = GetColumnInt64(GetBlobRowid, 2, "RefCount");
+                storedCodec = CodecFromName(GetColumnText(GetBlobRowid, 3, "Codec"));
             }
 
             LOGGER_CHECKED_GENERIC_LOG(log, TRTYLogPreprocessor, TLOG_INFO, "INFO[ACCAS]")
@@ -87,7 +89,7 @@ namespace NACCachePrivate {
             } else if (refCountAdj > -oldRefCount && exists) {
                 TFsBlobProcessor::TParams storeParams{CodecNone, storeMode};
                 ssize_t fsSizeDiff = 0;
-                if (refCountAdj > 0 && processor.IsMissingInStore(storeParams)) {
+                if (refCountAdj > 0 && processor.IsMissingInStore({storedCodec, storeMode})) {
                     // Row without file (e.g. lost removal rollback): put the file again.
                     LOGGER_CHECKED_GENERIC_LOG(log, TRTYLogPreprocessor, TLOG_WARNING, "WARN[ACCAS]")
                         << "PB: restore missing file, uid=" << uidStr << Endl;

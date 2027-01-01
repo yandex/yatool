@@ -684,8 +684,13 @@ namespace NACCache {
         if (TransactionLog_ && TransactionLog_->PutFiles_.contains(GetUid())) {
             return false;
         }
-        return TFileStat(GetStoreFileName(CodecNone), true /* nofollow */).IsNull() &&
-               TFileStat(GetStoreFileName(CodecZstd), true /* nofollow */).IsNull();
+        // An orphan left by compression or promotion cannot satisfy a read
+        // of the other representation. Keep the old probe for unknown codecs.
+        if (params.Codec == CodecUnknown) {
+            return TFileStat(GetStoreFileName(CodecNone), true /* nofollow */).IsNull() &&
+                   TFileStat(GetStoreFileName(CodecZstd), true /* nofollow */).IsNull();
+        }
+        return TFileStat(GetStoreFileName(params.Codec), true /* nofollow */).IsNull();
     }
 
     std::pair<TString, bool> TFsBlobProcessor::PrepareStashDir(const TString& rootDir, const TString& tid, EOperationMode mode, bool sync) {
