@@ -11,6 +11,9 @@
 #include <util/generic/string.h>
 #include <util/generic/list.h>
 
+#include <array>
+#include <mutex>
+
 namespace NACCache {
     bool operator==(const THash& a, const THash& b);
 
@@ -42,7 +45,7 @@ namespace NACCache {
 
         using TReturn = NACCachePrivate::TCASStmts::TReturn;
 
-        TCASManager(NSQLite::TSQLiteDB& db, const TString& rootDir, bool nested, TFsBlobProcessor::EOperationMode mode, bool enableLogging, const TString& logPrefix, bool recreate, const TCodecConfig& codec = {});
+        TCASManager(NSQLite::TSQLiteDB& db, const TString& rootDir, bool nested, TFsBlobProcessor::EOperationMode mode, bool enableLogging, const TString& logPrefix, bool recreate, const TCodecConfig& codec = {}, EShardCreation shardCreation = EShardCreation::AtStartup);
 
         enum class ENodeRole {
             Intermediate,
@@ -107,8 +110,12 @@ namespace NACCache {
     private:
         static THolder<TFsBlobProcessor::TTransactionLog> StartPutGetTransaction(const TString& tid);
 
-        static TString CreateNumberedDir(const TString& dir, const char* digit);
+        static TString CreateNumberedDir(const TString& dir, char digit);
 
+        void EnsureShard(const TString& uid) const;
+
+        using TShards = std::array<std::once_flag, NCASLayout::ShardCount>;
+        THolder<TShards> Shards_;
         NACCachePrivate::TCASStmts DBProcessing_;
         TString RootDir_;
         TLog Log_;

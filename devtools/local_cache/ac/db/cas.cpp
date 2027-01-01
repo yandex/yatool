@@ -63,7 +63,7 @@ namespace {
 
 namespace NACCache {
     using namespace NSQLite;
-    TCASManager::TCASManager(NSQLite::TSQLiteDB& db, const TString& rootDir, bool nested, TFsBlobProcessor::EOperationMode mode, bool enableLogging, const TString& logPrefix, bool recreate, const TCodecConfig& codec)
+    TCASManager::TCASManager(NSQLite::TSQLiteDB& db, const TString& rootDir, bool nested, TFsBlobProcessor::EOperationMode mode, bool enableLogging, const TString& logPrefix, bool recreate, const TCodecConfig& codec, EShardCreation shardCreation)
         : DBProcessing_(db, nested)
         , RootDir_(rootDir)
         , Mode_(mode)
@@ -75,14 +75,17 @@ namespace NACCache {
         if (!NFs::MakeDirectoryRecursive(JoinFsPaths(RootDir_, "rm"))) {
             ythrow TIoException() << "failed to create " << RootDir_;
         }
-        const char* digits[] = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"};
-        for (auto i : digits) {
-            auto outerDir = CreateNumberedDir(RootDir_, i);
-            for (auto j : digits) {
-                if (recreate) {
-                    NFs::RemoveRecursive(JoinFsPaths(outerDir, j));
+        if (shardCreation == EShardCreation::OnPut && !recreate && IsBlobIOEnabled()) {
+            Shards_ = MakeHolder<TShards>();
+        } else {
+            for (char outer : NCASLayout::Digits) {
+                auto outerDir = CreateNumberedDir(RootDir_, outer);
+                for (char inner : NCASLayout::Digits) {
+                    if (recreate) {
+                        NFs::RemoveRecursive(JoinFsPaths(outerDir, TString(1, inner)));
+                    }
+                    CreateNumberedDir(outerDir, inner);
                 }
-                CreateNumberedDir(outerDir, j);
             }
         }
         if (enableLogging && Mode_ != TFsBlobProcessor::NoIO) {
@@ -90,6 +93,18 @@ namespace NACCache {
         } else {
             Log_.ResetBackend(MakeHolder<TNullLogBackend>());
         }
+    }
+
+    void TCASManager::EnsureShard(const TString& uid) const {
+        const auto [outer, inner] = NCASLayout::Shard(uid);
+        Y_ENSURE(!outer.empty() && !inner.empty(), "Missing CAS shard prefix");
+        const auto first = NCASLayout::DigitIndex(outer[0]);
+        const auto second = NCASLayout::DigitIndex(inner[0]);
+        Y_ENSURE(first != TStringBuf::npos && second != TStringBuf::npos, "Invalid CAS shard prefix");
+        constexpr auto digits = NCASLayout::Digits;
+        std::call_once((*Shards_)[first * digits.size() + second], [&] {
+            CreateNumberedDir(CreateNumberedDir(RootDir_, digits[first]), digits[second]);
+        });
     }
 
     void TCASManager::PreprocessBlobForPut(TBlobInfo& bi, TRollbackHandler& transactionHandler, ENodeRole role) const {
@@ -106,6 +121,10 @@ namespace NACCache {
         // optional CASHash first would make an empty UID look caller-supplied.
         const auto& uid = processor.GetUid();
         bi.MutableCASHash()->SetUid(uid);
+        // Prepare the destination before entering the database transaction.
+        if (Shards_) {
+            EnsureShard(uid);
+        }
     }
 
     TCASManager::TReturn TCASManager::PutBlob(const TBlobInfo& bi, i32 refCountAdj, TRollbackHandler* transactionHandler) {
@@ -115,6 +134,10 @@ namespace NACCache {
         }
         // TODO: configure switch point for OnFS/DataInPlace
         NACCache::TFsBlobProcessor::TParams params = {CodecNone, OnFS};
+        if (Shards_ && refCountAdj > 0) {
+            // Direct PutBlob callers can bypass PreprocessBlobForPut.
+            EnsureShard(processor.GetUid());
+        }
         return DBProcessing_.PutBlob(params, processor, refCountAdj, Log_);
     }
 
@@ -262,7 +285,8 @@ namespace NACCache {
         auto removePlain = [this](const TString& uid) {
             return RemovePlainLeftover(uid);
         };
-        return TFsBlobProcessor::RemoveOrphanFrames(RootDir_, DBProcessing_.GetZstdBlobUids(), unlessRow, minAge, removePlain);
+        return TFsBlobProcessor::RemoveOrphanFrames(RootDir_, DBProcessing_.GetZstdBlobUids(), unlessRow, minAge, removePlain,
+                                                     Shards_ ? EShardCreation::OnPut : EShardCreation::AtStartup);
     }
 
     bool TCASManager::RemovePlainLeftover(const TString& uid) {
@@ -318,12 +342,12 @@ namespace NACCache {
         return TFsPath(fullPath).RelativeTo(rootDir);
     }
 
-    TString TCASManager::CreateNumberedDir(const TString& dir, const char* digit) {
-        auto numberedDir = JoinFsPaths(dir, digit);
+    TString TCASManager::CreateNumberedDir(const TString& dir, char digit) {
+        auto numberedDir = JoinFsPaths(dir, TString(1, digit));
         if (!TFileStat(numberedDir).IsDir()) {
             NFs::MakeDirectory(numberedDir);
             if (!TFileStat(numberedDir).IsDir()) {
-                ythrow TIoException() << "failed to create " << numberedDir;
+                ythrow TShardCreationError() << "failed to create " << numberedDir;
             }
         }
         return numberedDir;

@@ -259,7 +259,8 @@ namespace NACCache {
     }
 
     TString TFsBlobProcessor::GetStoreFileName(const TString& storeRoot, const TString& baseBlobName, ECodec codec) {
-        auto path = JoinFsPaths(storeRoot, TStringBuf(baseBlobName).SubStr(0, 1), TStringBuf(baseBlobName).SubStr(1, 1), baseBlobName);
+        auto [outer, inner] = NCASLayout::Shard(baseBlobName);
+        auto path = JoinFsPaths(storeRoot, outer, inner, baseBlobName);
         return codec == CodecNone ? path : path + ZstdSuffix;
     }
 
@@ -944,14 +945,42 @@ namespace NACCache {
 
     TFsBlobProcessor::TOrphanStats TFsBlobProcessor::RemoveOrphanFrames(const TString& storeRoot, const THashSet<TString>& known,
                                                                         const std::function<bool(const TString& uid, const std::function<void()>& action)>& unlessRow, TDuration minAge,
-                                                                        const std::function<bool(const TString&)>& removePlain) {
+                                                                        const std::function<bool(const TString&)>& removePlain, EShardCreation shardCreation) {
         TOrphanStats stats;
         const auto now = TInstant::Now();
-        const char digits[] = "0123456789abcdef";
-        // ponytail: lists every store directory in one pass, add cancellation if startup gets slow.
-        for (int i = 0; i < 16; ++i) {
-            for (int j = 0; j < 16; ++j) {
-                TFsPath dir = TFsPath(storeRoot) / TString(1, digits[i]) / TString(1, digits[j]);
+        const auto shardDigits = [shardCreation](const TFsPath& parent) {
+            if (shardCreation == EShardCreation::AtStartup) {
+                return TString(NCASLayout::Digits);
+            }
+
+            // A newly created store may have only rm/. Do not probe 256 absent paths.
+            TVector<TString> names;
+            try {
+                parent.ListNames(names);
+            } catch (const TIoException&) {
+                // A parent may allow traversal by name but deny enumeration.
+                return TFileStat(parent).IsFile() ? TString{} : TString(NCASLayout::Digits);
+            }
+
+            // Open the same canonical paths as eager cleanup. Directory junctions
+            // are valid shard locations and need no separate attribute check.
+            TString digits;
+            for (const auto& name : names) {
+                if (name.size() != 1) {
+                    continue;
+                }
+                const auto index = NCASLayout::DigitIndex(name[0]);
+                if (index != TStringBuf::npos && digits.find(NCASLayout::Digits[index]) == TString::npos) {
+                    digits += NCASLayout::Digits[index];
+                }
+            }
+            return digits;
+        };
+        const TFsPath root(storeRoot);
+        for (char first : shardDigits(root)) {
+            const auto outer = root / TString(1, first);
+            for (char second : shardDigits(outer)) {
+                const auto dir = outer / TString(1, second);
                 TVector<TString> names;
                 try {
                     dir.ListNames(names);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cas_layout.h"
 #include "devtools/local_cache/ac/proto/ac.pb.h"
 
 #include <library/cpp/openssl/crypto/sha.h>
@@ -306,7 +307,8 @@ namespace NACCache {
         /// it returns true if the file was removed.
         static TOrphanStats RemoveOrphanFrames(const TString& storeRoot, const THashSet<TString>& known,
                                                const std::function<bool(const TString& uid, const std::function<void()>& action)>& unlessRow, TDuration minAge,
-                                               const std::function<bool(const TString&)>& removePlain = {});
+                                               const std::function<bool(const TString&)>& removePlain = {},
+                                               EShardCreation shardCreation = EShardCreation::AtStartup);
 
     private:
         // Refinement of EOperationMode accounting for EBlobStoreMode

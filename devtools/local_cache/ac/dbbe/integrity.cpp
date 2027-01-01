@@ -106,9 +106,9 @@ namespace NACCache {
         using TWalkerType = TWalker<NGCAndFSImpl::TWorkItem, TAux, TProcessor>;
 
     public:
-        TImpl(THolder<TSQLiteDB>&& db, bool noBlobIO, ssize_t limit, int maxSize, TStringBuf casStoreDir, const TCriticalErrorHandler& handler, bool casLogging, TLog& log, bool recreate, const TCodecConfig& codec, EDiskLimitKind diskLimitKind)
+        TImpl(THolder<TSQLiteDB>&& db, bool noBlobIO, ssize_t limit, int maxSize, TStringBuf casStoreDir, const TCriticalErrorHandler& handler, bool casLogging, TLog& log, bool recreate, const TCodecConfig& codec, EDiskLimitKind diskLimitKind, EShardCreation shardCreation)
             : DB_(std::move(db))
-            , Cas_(new TCASManager(*DB_, ToString(casStoreDir), true, noBlobIO ? TFsBlobProcessor::NoIO : TFsBlobProcessor::Regular, casLogging, "blobs", recreate, codec))
+            , Cas_(new TCASManager(*DB_, ToString(casStoreDir), true, noBlobIO ? TFsBlobProcessor::NoIO : TFsBlobProcessor::Regular, casLogging, "blobs", recreate, codec, shardCreation))
             , DBHandler_(*DB_)
             , GCStmts_(*DB_)
             , StatStmts_(*DB_)
@@ -622,8 +622,8 @@ namespace NACCache {
         THolder<NThreading::TCancellationTokenSource> ColdCancel_;
     };
 
-    TIntegrityHandler::TIntegrityHandler(THolder<TSQLiteDB>&& db, bool noBlobIO, ssize_t diskLimit, int maxQueueSize, TStringBuf casStoreDir, const TCriticalErrorHandler& handler, bool casLogging, TLog& log, bool recreate, const TCodecConfig& codec, EDiskLimitKind diskLimitKind) {
-        Ref_.Reset(new TImpl(std::move(db), noBlobIO, diskLimit, maxQueueSize <= 0 ? 100000 : Max(maxQueueSize, static_cast<int>(NGCAndFSImpl::MinQueueSize)), casStoreDir, handler, casLogging, log, recreate, codec, diskLimitKind));
+    TIntegrityHandler::TIntegrityHandler(THolder<TSQLiteDB>&& db, bool noBlobIO, ssize_t diskLimit, int maxQueueSize, TStringBuf casStoreDir, const TCriticalErrorHandler& handler, bool casLogging, TLog& log, bool recreate, const TCodecConfig& codec, EDiskLimitKind diskLimitKind, EShardCreation shardCreation) {
+        Ref_.Reset(new TImpl(std::move(db), noBlobIO, diskLimit, maxQueueSize <= 0 ? 100000 : Max(maxQueueSize, static_cast<int>(NGCAndFSImpl::MinQueueSize)), casStoreDir, handler, casLogging, log, recreate, codec, diskLimitKind, shardCreation));
     }
 
     TIntegrityHandler::~TIntegrityHandler() {
