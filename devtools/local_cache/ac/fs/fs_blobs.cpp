@@ -827,6 +827,14 @@ namespace NACCache {
     }
 
     TString TFsBlobProcessor::TTransactionLog::GetStashedName(const TString& fileHash, EFileState state) {
+#if defined(_win_)
+        if (!Sync_) {
+            // The split transaction owns a unique directory. Keep both versions
+            // there without growing a potentially full-length filename.
+            auto id = StashIds_.emplace(fileHash, StashIds_.size()).first->second;
+            return JoinFsPaths(StashDir_, TString(state == OldFile ? "o-" : "n-") + ToString(id));
+        }
+#endif
         return JoinFsPaths(GetStashDir(state), fileHash);
     }
 
@@ -872,6 +880,12 @@ namespace NACCache {
             }
         }
 
+#if defined(_win_)
+        if (!Sync_) {
+            DirectoriesPrepared_ = true;
+            return;
+        }
+#endif
         auto outNew = TTransactionLog::GetStashDir(NewFile);
         if (!NFs::Exists(outNew) && !NFs::MakeDirectory(outNew)) {
             ythrow TIoException() << "Cannot create directory: " << outNew;
@@ -889,13 +903,22 @@ namespace NACCache {
         if (!DirectoriesPrepared_) {
             return;
         }
-        for (auto dir : {GetStashDir(OldFile), GetStashDir(NewFile), StashDir_}) {
+        const auto cleanup = [](const TString& dir) {
             // Commit/rollback normally leaves these directories empty. Avoid
             // enumerating them, retaining recursive cleanup for leftovers.
             if (!NFs::Remove(dir)) {
                 NFs::RemoveRecursive(dir);
             }
+        };
+#if defined(_win_)
+        if (!Sync_) {
+            cleanup(StashDir_);
+            return;
         }
+#endif
+        cleanup(GetStashDir(OldFile));
+        cleanup(GetStashDir(NewFile));
+        cleanup(StashDir_);
     }
 
     void TFsBlobProcessor::TTransactionLog::Commit(EOperationMode mode) {

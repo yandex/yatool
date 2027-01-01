@@ -236,6 +236,11 @@ namespace NACCache {
             // Frames opened by Get in sync mode, which has no stash to link them to.
             THashMap<TString, TFile> PinnedFrames_;
 
+#if defined(_win_)
+            // Stable short names within this transaction, including during rollback.
+            THashMap<TString, size_t> StashIds_;
+#endif
+
             // Transactional removal of files
             TString StashDir_;
             const TString& StoreRoot_;
